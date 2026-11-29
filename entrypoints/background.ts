@@ -1,10 +1,11 @@
-import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, type Analysis, type AnalysisScope, type AnalysisUpdateMessage, type AnalysisConfig, type LinkLookup, type Times } from '@/lib/analysis';
+import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, type Analysis, type AnalysisScope, type AnalysisUpdateMessage, type AnalysisConfig, type LinkLookup, type Times, type RenderTimes } from '@/lib/analysis';
 import { diffLink } from '@/lib/linkDiff';
 import type { PageContent } from '@/lib/parse/extract';
 import { DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS, measureL0Diffs } from '@/lib/metrics';
 import { RunControl } from '@/lib/runControl';
 import { fetchSnapshotHtml, findSnapshot, type Snapshot } from '@/lib/wayback';
 import { WaybackRateLimitedError, waitForFreeSlot } from '@/lib/waybackRateLimit';
+import { saveAnalysis, getAnalysis, clearAnalysis } from '@/lib/storage/storage';
 
 // the current analysis run for each tab
 interface Run {
@@ -42,18 +43,16 @@ export default defineBackground(() => {
   browser.tabs.onRemoved.addListener((tabId) => clearTab(tabId));
 });
 
-// TEMPORARY: using storage.session for now;
-// TODO: replace/complement with IndexedDB
 function clearTab(tabId: number) {
   currentRun.get(tabId)?.control.stop(); // releases anything waiting on a pause
   currentRun.delete(tabId);
-  browser.storage.session.remove(analysisKey(tabId));
+  clearAnalysis(tabId).catch(() => {}); // Clear from IndexedDB
 }
 
-// save a tab's results (for the popup, which watches storage) and send them to the tab (for the overlay's badges)
+// save a tab's results (for the popup, which watches IndexedDB) and send them to the tab (for the overlay's badges)
 // TODO: both happen on every progress change; throttle if it gets expensive on pages with many links
 async function save(tabId: number, analysis: Analysis) {
-  await browser.storage.session.set({ [analysisKey(tabId)]: analysis });
+  await saveAnalysis(tabId, analysis);
   const message: AnalysisUpdateMessage = { type: 'analysis-update', analysis };
   // fails if the tab has no content script (e.g. a browser page) or is mid-navigation; the overlay just misses that update
   browser.tabs.sendMessage(tabId, message).catch(() => {});
@@ -65,8 +64,7 @@ async function controlTab(tabId: number, action: 'pause-tab' | 'resume-tab' | 's
   if (!run) {
     // no run in memory (e.g. the service worker was restarted), so there's nothing to resume:
     // mark saved results as stopped so the popup doesn't stay stuck on paused/running
-    const key = analysisKey(tabId);
-    const saved = (await browser.storage.session.get(key))[key] as Analysis | undefined;
+    const saved = await getAnalysis(tabId);
     if (saved && (saved.runState === 'running' || saved.runState === 'paused')) {
       await save(tabId, { ...saved, runState: 'stopped' });
     }
@@ -109,11 +107,13 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
   const start = performance.now();
   let linksStart: number | undefined;
   const times: Times = {};
+  const renderTimes: RenderTimes = {};
 
   // accumulated results; each update merges in new fields and re-saves the whole thing
   const analysis: Analysis = {
     runState: 'running',
     times,
+    renderTimes,
     requestedDate,
     scope,
     l0Algorithm: config.l0Algorithm,
@@ -161,7 +161,9 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
   if (snapshot) {
     try {
       const snapshotHtml = await timed(times, 'snapshotDownload', () => fetchSnapshotHtml(snapshot));
-      await update({ differMetrics: await timed(times, 'differs', async () => measureL0Diffs(snapshotHtml, liveHtml, config)) });
+      const differMetrics = await timed(times, 'differs', async () => measureL0Diffs(snapshotHtml, liveHtml, config));
+      renderTimes.l0 = performance.now() - start;
+      await update({ differMetrics });
     } catch (err) {
       await update({ metricsError: `${err}` });
     }
@@ -177,9 +179,10 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
   // the popup shows progress + time left, and the user can pause/stop)
   const linksToLookUp = livePage.links;
   linksStart = performance.now();
+  renderTimes.l1Links = {};
   await update({ linksToLookUp, linkLookups: {}, linkDiffs: {} });
 
-  await analyzeLinks(linksToLookUp, snapshot?.timestamp, analysis, update, isCurrent, config, control);
+  await analyzeLinks(linksToLookUp, snapshot?.timestamp, analysis, update, isCurrent, config, control, start, renderTimes);
   await finish();
 }
 
@@ -202,10 +205,17 @@ async function diffAndSave(
   update: (changes: Partial<Analysis>) => Promise<void>,
   isCurrent: () => boolean,
   config: AnalysisConfig,
+  start: number,
+  renderTimes: RenderTimes,
 ): Promise<boolean> {
   try {
     const diff = await diffLink(link, snapshot, (phase) => void update({ linkPhases: { ...analysis.linkPhases, [link]: phase } }), config);
-    if (isCurrent()) await update({ linkDiffs: { ...analysis.linkDiffs, [link]: diff } });
+    if (isCurrent()) {
+      const renderTime = performance.now() - start;
+      if (renderTimes.l1Links) renderTimes.l1Links[link] = renderTime;
+      if (renderTimes.firstL1 === undefined) renderTimes.firstL1 = renderTime;
+      await update({ linkDiffs: { ...analysis.linkDiffs, [link]: diff } });
+    }
     return false;
   } catch (err) {
     if (!(err instanceof WaybackRateLimitedError)) throw err; // diffLink returns other errors instead of throwing
@@ -225,6 +235,8 @@ async function analyzeLinks(
   isCurrent: () => boolean,
   config: AnalysisConfig,
   control: RunControl,
+  start: number,
+  renderTimes: RenderTimes,
 ) {
   let rateLimitHit = false;
 
@@ -256,7 +268,7 @@ async function analyzeLinks(
     // check every looked-up link for link rot (and diff it if it has a snapshot); the snapshot fetch goes
     // through waybackFetch, on the download clock (so it doesn't hold up the remaining lookups)
     if ('snapshot' in result) {
-      if (await diffAndSave(link, result.snapshot, analysis, update, isCurrent, config)) rateLimitHit = true;
+      if (await diffAndSave(link, result.snapshot, analysis, update, isCurrent, config, start, renderTimes)) rateLimitHit = true;
     }
   };
 

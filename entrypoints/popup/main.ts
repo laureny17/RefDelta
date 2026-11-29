@@ -7,6 +7,7 @@ import type { DifferMetrics } from '@/lib/metrics';
 import type { Snapshot } from '@/lib/wayback';
 import { LOOKUP_INTERVAL_MS } from '@/lib/waybackRateLimit';
 import { estimateText, roughDuration } from '@/lib/estimate';
+import { getAnalysis } from '@/lib/storage/storage';
 
 // each L1 link's status, shown as a badge at the start of its line (and counted in the links heading, in this order).
 // `kind` picks the badge color (see .link-status in style.css)
@@ -79,9 +80,7 @@ function options(names: string[]): string {
 }
 
 // display of results in popup is a TEMPORARY feature
-// background script does the work and saves results to storage.session -> closing the popup doesn't stop analysis
-// TEMPORARY: using storage.session for now;
-// TODO: replace/complement with IndexedDB
+// background script does the work and saves results to IndexedDB -> closing the popup doesn't stop analysis
 
 // Check if tab ID is provided in URL (for programmatic access, e.g. from benchmark)
 const urlParams = new URLSearchParams(window.location.search);
@@ -105,12 +104,22 @@ const LONG_RUN_MS = 2 * 60 * 1000; // warn before a full-page run longer than th
 let isRunActive = false; // set by renderRunControls; the warning is only for starting a run
 
 // show any results from an earlier run of the same page on this tab
-const stored = await browser.storage.session.get(key);
-render(stored[key] as Analysis | undefined);
+const stored = await getAnalysis(tabId);
+render(stored);
 
-// re-render whenever the background script re-saves progress
-browser.storage.session.onChanged.addListener((changes) => {
-  if (changes[key]) render(changes[key].newValue as Analysis | undefined);
+// Poll IndexedDB for updates (since IndexedDB doesn't have a native change listener)
+// The background script updates IndexedDB frequently, so we poll every 500ms when popup is open
+let pollInterval: number | null = setInterval(async () => {
+  const analysis = await getAnalysis(tabId);
+  render(analysis);
+}, 500);
+
+// Stop polling when popup closes
+window.addEventListener('unload', () => {
+  if (pollInterval !== null) {
+    clearInterval(pollInterval);
+    pollInterval = null;
+  }
 });
 
 for (const input of scopeInputs) {
