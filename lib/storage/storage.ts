@@ -6,6 +6,25 @@ import type { ChangeLabel } from "../classify/classify-interface";
 // TODO: add more types instead of a null change_type (e.g. "no_snapshot", "blocked"), if we want to tell those apart in saved data?
 export type ChangeType = ChangeLabel | "rotted";
 
+// Performance and storage metrics
+export interface StorageMetrics {
+  operation: string;
+  durationMs: number;
+  recordCount?: number;
+  storageBefore?: number;
+  storageAfter?: number;
+  storageUsed?: number;
+  serializedSizeBytes?: number;
+  timestamp: number;
+}
+
+export interface StorageEstimate {
+  usage: number;
+  quota: number;
+  usageDetails?: Record<string, number>;
+  percentUsed: number;
+}
+
 export interface CrawlRecord {
   id?: number;               
   url: string;
@@ -19,6 +38,12 @@ export interface CrawlRecord {
   diff: unknown;            // TODO?     
 }
 
+interface AnalysisRecord {
+  tabId: number;
+  analysis: any; // Using any to match the existing Analysis type from lib/analysis.ts
+  timestamp: number;
+}
+
 interface RefDeltaDB extends DBSchema {
   crawls: {
     key: number;
@@ -30,22 +55,38 @@ interface RefDeltaDB extends DBSchema {
       by_url_time: [string, number];      // [url, crawl_timestamp]
     };
   };
+  analyses: {
+    key: number; // tabId
+    value: AnalysisRecord;
+    indexes: {
+      by_timestamp: number;
+    };
+  };
 }
 
 const DB_NAME = "refdelta";
-const DB_VERSION = 1;
+const DB_VERSION = 2; // Incremented for new analyses store
 
 let dbPromise: Promise<IDBPDatabase<RefDeltaDB>> | null = null;
 
 export function getDB() {
   if (!dbPromise) {
     dbPromise = openDB<RefDeltaDB>(DB_NAME, DB_VERSION, {
-      upgrade(db) {
-        const store = db.createObjectStore("crawls", { keyPath: "id", autoIncrement: true });
-        store.createIndex("by_url", "url");
-        store.createIndex("by_session", "session_id");
-        store.createIndex("by_parent", ["parent_url", "parent_crawl_ts"]);
-        store.createIndex("by_url_time", ["url", "crawl_timestamp"]);
+      upgrade(db, oldVersion) {
+        // Create crawls store if it doesn't exist (v1)
+        if (!db.objectStoreNames.contains("crawls")) {
+          const store = db.createObjectStore("crawls", { keyPath: "id", autoIncrement: true });
+          store.createIndex("by_url", "url");
+          store.createIndex("by_session", "session_id");
+          store.createIndex("by_parent", ["parent_url", "parent_crawl_ts"]);
+          store.createIndex("by_url_time", ["url", "crawl_timestamp"]);
+        }
+
+        // Create analyses store (v2)
+        if (oldVersion < 2 && !db.objectStoreNames.contains("analyses")) {
+          const analysesStore = db.createObjectStore("analyses", { keyPath: "tabId" });
+          analysesStore.createIndex("by_timestamp", "timestamp");
+        }
       },
     });
   }
@@ -94,4 +135,182 @@ export async function clearSession(sessionId: string): Promise<void> {
     await cursor.delete();
   }
   await tx.done;
+}
+
+// --- Analysis Storage ---
+
+// Save analysis for a tab
+export async function saveAnalysis(tabId: number, analysis: any): Promise<void> {
+  const db = await getDB();
+  await db.put("analyses", {
+    tabId,
+    analysis,
+    timestamp: Date.now(),
+  });
+}
+
+// Get analysis for a tab
+export async function getAnalysis(tabId: number): Promise<any | undefined> {
+  const db = await getDB();
+  const record = await db.get("analyses", tabId);
+  return record?.analysis;
+}
+
+// Delete analysis for a tab
+export async function clearAnalysis(tabId: number): Promise<void> {
+  const db = await getDB();
+  await db.delete("analyses", tabId);
+}
+
+// Get all analyses (for debugging/cleanup)
+export async function getAllAnalyses(): Promise<AnalysisRecord[]> {
+  const db = await getDB();
+  return db.getAll("analyses");
+}
+
+// Clear old analyses (older than N days)
+export async function clearOldAnalyses(daysOld: number = 7): Promise<number> {
+  const db = await getDB();
+  const cutoff = Date.now() - daysOld * 24 * 60 * 60 * 1000;
+  const tx = db.transaction("analyses", "readwrite");
+  let deleted = 0;
+
+  for await (const cursor of tx.store.index("by_timestamp").iterate()) {
+    if (cursor.value.timestamp < cutoff) {
+      await cursor.delete();
+      deleted++;
+    }
+  }
+
+  await tx.done;
+  return deleted;
+}
+
+// --- Performance & Storage Metrics ---
+
+// Get current storage estimate
+export async function getStorageEstimate(): Promise<StorageEstimate> {
+  const estimate = await navigator.storage.estimate();
+  return {
+    usage: estimate.usage ?? 0,
+    quota: estimate.quota ?? 0,
+    usageDetails: estimate.usageDetails,
+    percentUsed: ((estimate.usage ?? 0) / (estimate.quota ?? 1)) * 100,
+  };
+}
+
+// Get total record count
+export async function getRecordCount(): Promise<number> {
+  const db = await getDB();
+  return db.count("crawls");
+}
+
+// Get serialized size of data
+export function getSerializedSize(data: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(data)).length;
+}
+
+// Instrumented version: saveCrawl with metrics
+export async function saveCrawlWithMetrics(record: CrawlRecord): Promise<{ id: number; metrics: StorageMetrics }> {
+  const start = performance.now();
+  const storageBefore = (await navigator.storage.estimate()).usage ?? 0;
+  const serializedSizeBytes = getSerializedSize(record);
+
+  const id = await saveCrawl(record);
+
+  const storageAfter = (await navigator.storage.estimate()).usage ?? 0;
+  const durationMs = performance.now() - start;
+
+  const metrics: StorageMetrics = {
+    operation: 'saveCrawl',
+    durationMs,
+    recordCount: 1,
+    storageBefore,
+    storageAfter,
+    storageUsed: storageAfter - storageBefore,
+    serializedSizeBytes,
+    timestamp: Date.now(),
+  };
+
+  return { id, metrics };
+}
+
+// Instrumented version: saveCrawls with metrics
+export async function saveCrawlsWithMetrics(records: CrawlRecord[]): Promise<StorageMetrics> {
+  const start = performance.now();
+  const storageBefore = (await navigator.storage.estimate()).usage ?? 0;
+  const serializedSizeBytes = getSerializedSize(records);
+
+  await saveCrawls(records);
+
+  const storageAfter = (await navigator.storage.estimate()).usage ?? 0;
+  const durationMs = performance.now() - start;
+
+  return {
+    operation: 'saveCrawls',
+    durationMs,
+    recordCount: records.length,
+    storageBefore,
+    storageAfter,
+    storageUsed: storageAfter - storageBefore,
+    serializedSizeBytes,
+    timestamp: Date.now(),
+  };
+}
+
+// Instrumented version: getChildren with metrics
+export async function getChildrenWithMetrics(parentUrl: string, parentCrawlTs: number): Promise<{ records: CrawlRecord[]; metrics: StorageMetrics }> {
+  const start = performance.now();
+
+  const records = await getChildren(parentUrl, parentCrawlTs);
+
+  const durationMs = performance.now() - start;
+
+  const metrics: StorageMetrics = {
+    operation: 'getChildren',
+    durationMs,
+    recordCount: records.length,
+    serializedSizeBytes: getSerializedSize(records),
+    timestamp: Date.now(),
+  };
+
+  return { records, metrics };
+}
+
+// Instrumented version: getLatest with metrics
+export async function getLatestWithMetrics(url: string): Promise<{ record: CrawlRecord | undefined; metrics: StorageMetrics }> {
+  const start = performance.now();
+
+  const record = await getLatest(url);
+
+  const durationMs = performance.now() - start;
+
+  const metrics: StorageMetrics = {
+    operation: 'getLatest',
+    durationMs,
+    recordCount: record ? 1 : 0,
+    serializedSizeBytes: record ? getSerializedSize(record) : 0,
+    timestamp: Date.now(),
+  };
+
+  return { record, metrics };
+}
+
+// Instrumented version: getSession with metrics
+export async function getSessionWithMetrics(sessionId: string): Promise<{ records: CrawlRecord[]; metrics: StorageMetrics }> {
+  const start = performance.now();
+
+  const records = await getSession(sessionId);
+
+  const durationMs = performance.now() - start;
+
+  const metrics: StorageMetrics = {
+    operation: 'getSession',
+    durationMs,
+    recordCount: records.length,
+    serializedSizeBytes: getSerializedSize(records),
+    timestamp: Date.now(),
+  };
+
+  return { records, metrics };
 }
