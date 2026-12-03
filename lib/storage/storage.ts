@@ -1,6 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import type { ChangeLabel } from "../classify/classify-interface";
-
+import type { DifferMetrics } from "../metrics";
 
 // the classifier's label, or "rotted" if the link is dead (decided before any diff runs, so it isn't a classifier label)
 // TODO: add more types instead of a null change_type (e.g. "no_snapshot", "blocked"), if we want to tell those apart in saved data?
@@ -26,7 +26,7 @@ export interface StorageEstimate {
 }
 
 export interface CrawlRecord {
-  id?: number;               
+  id?: number;
   url: string;
   status: number | null;        // HTTP code; null if the request failed (DNS, timeout)
   error_message?: string // if error
@@ -35,7 +35,7 @@ export interface CrawlRecord {
   crawl_timestamp: number;      // ms since when this URL was fetched
   change_type: ChangeType | null; // null = no verdict (e.g. no snapshot, not HTML, blocked, failed)
   parent_url: string | null;    // null for the L0 page
-  diff: unknown;            // TODO?     
+  diff: DifferMetrics[] | null; // full diff metrics when useFullL1Diffs is enabled; null otherwise
 }
 
 interface AnalysisRecord {
@@ -135,6 +135,48 @@ export async function clearSession(sessionId: string): Promise<void> {
     await cursor.delete();
   }
   await tx.done;
+}
+
+// --- Diff Retrieval (optimized for speed) ---
+
+// Get diff for a specific URL in a session (fastest lookup for popup)
+export async function getDiff(url: string, sessionId: string): Promise<DifferMetrics[] | null> {
+  const db = await getDB();
+  // Use the by_session index and filter by URL (session is usually small)
+  const records = await db.getAllFromIndex("crawls", "by_session", sessionId);
+  const record = records.find(r => r.url === url);
+  return record?.diff ?? null;
+}
+
+// Get all diffs for a session (for batch loading)
+export async function getSessionDiffs(sessionId: string): Promise<Map<string, DifferMetrics[]>> {
+  const db = await getDB();
+  const records = await db.getAllFromIndex("crawls", "by_session", sessionId);
+  const diffs = new Map<string, DifferMetrics[]>();
+  for (const record of records) {
+    if (record.diff) {
+      diffs.set(record.url, record.diff);
+    }
+  }
+  return diffs;
+}
+
+// Get diff history for a URL across all sessions (sorted by time, newest first)
+export async function getDiffHistory(url: string): Promise<CrawlRecord[]> {
+  const db = await getDB();
+  const range = IDBKeyRange.bound([url, 0], [url, Infinity]);
+  const records: CrawlRecord[] = [];
+  const cursor = await db.transaction("crawls").store
+    .index("by_url_time").openCursor(range, "prev");
+
+  let current = cursor;
+  while (current) {
+    if (current.value.diff) {
+      records.push(current.value);
+    }
+    current = await current.continue();
+  }
+  return records;
 }
 
 // --- Analysis Storage ---

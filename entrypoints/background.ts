@@ -1,11 +1,11 @@
-import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, type Analysis, type AnalysisScope, type AnalysisUpdateMessage, type AnalysisConfig, type LinkLookup, type Times, type RenderTimes } from '@/lib/analysis';
-import { diffLink } from '@/lib/linkDiff';
+import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, type Analysis, type AnalysisScope, type AnalysisUpdateMessage, type AnalysisConfig, type LinkLookup, type Times } from '@/lib/analysis';
+import { diffLink, type LinkDiff } from '@/lib/linkDiff';
 import type { PageContent } from '@/lib/parse/extract';
-import { DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS, measureL0Diffs } from '@/lib/metrics';
+import { DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS, measureL0Diffs, type DifferMetrics } from '@/lib/metrics';
 import { RunControl } from '@/lib/runControl';
 import { fetchSnapshotHtml, findSnapshot, type Snapshot } from '@/lib/wayback';
 import { WaybackRateLimitedError, waitForFreeSlot } from '@/lib/waybackRateLimit';
-import { saveAnalysis, getAnalysis, clearAnalysis } from '@/lib/storage/storage';
+import { saveAnalysis, getAnalysis, clearAnalysis, saveCrawl, type CrawlRecord, type ChangeType } from '@/lib/storage/storage';
 
 // the current analysis run for each tab
 interface Run {
@@ -107,13 +107,11 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
   const start = performance.now();
   let linksStart: number | undefined;
   const times: Times = {};
-  const renderTimes: RenderTimes = {};
 
   // accumulated results; each update merges in new fields and re-saves the whole thing
   const analysis: Analysis = {
     runState: 'running',
     times,
-    renderTimes,
     requestedDate,
     scope,
     l0Algorithm: config.l0Algorithm,
@@ -162,7 +160,6 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
     try {
       const snapshotHtml = await timed(times, 'snapshotDownload', () => fetchSnapshotHtml(snapshot));
       const differMetrics = await timed(times, 'differs', async () => measureL0Diffs(snapshotHtml, liveHtml, config));
-      renderTimes.l0 = performance.now() - start;
       await update({ differMetrics });
     } catch (err) {
       await update({ metricsError: `${err}` });
@@ -179,10 +176,12 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
   // the popup shows progress + time left, and the user can pause/stop)
   const linksToLookUp = livePage.links;
   linksStart = performance.now();
-  renderTimes.l1Links = {};
   await update({ linksToLookUp, linkLookups: {}, linkDiffs: {} });
 
-  await analyzeLinks(linksToLookUp, snapshot?.timestamp, analysis, update, isCurrent, config, control, start, renderTimes);
+  // Session ID for crawl storage (used when useFullL1Diffs is enabled)
+  const sessionId = `${tabId}-${start}`;
+
+  await analyzeLinks(linksToLookUp, snapshot?.timestamp, analysis, update, isCurrent, config, control, start, sessionId, livePage.url);
   await finish();
 }
 
@@ -206,15 +205,28 @@ async function diffAndSave(
   isCurrent: () => boolean,
   config: AnalysisConfig,
   start: number,
-  renderTimes: RenderTimes,
+  sessionId: string,
+  parentUrl: string,
 ): Promise<boolean> {
   try {
     const diff = await diffLink(link, snapshot, (phase) => void update({ linkPhases: { ...analysis.linkPhases, [link]: phase } }), config);
     if (isCurrent()) {
-      const renderTime = performance.now() - start;
-      if (renderTimes.l1Links) renderTimes.l1Links[link] = renderTime;
-      if (renderTimes.firstL1 === undefined) renderTimes.firstL1 = renderTime;
       await update({ linkDiffs: { ...analysis.linkDiffs, [link]: diff } });
+
+      // Save to crawls store when useFullL1Diffs is enabled (for persistent diff storage with indexes)
+      if (config.useFullL1Diffs && 'metrics' in diff) {
+        const crawlRecord: CrawlRecord = {
+          url: link,
+          status: diff.live.status,
+          session_id: sessionId,
+          parent_crawl_ts: start,
+          crawl_timestamp: Date.now(),
+          change_type: getChangeType(diff),
+          parent_url: parentUrl,
+          diff: diff.metrics as DifferMetrics[],
+        };
+        saveCrawl(crawlRecord).catch(() => {}); // Fire and forget, don't block analysis
+      }
     }
     return false;
   } catch (err) {
@@ -222,6 +234,19 @@ async function diffAndSave(
     await update({ linkLookupsStopped: err.message });
     return true;
   }
+}
+
+// Extract change type from diff result for crawl storage
+function getChangeType(diff: LinkDiff): ChangeType | null {
+  if ('rot' in diff) return 'rotted';
+  if ('metrics' in diff) {
+    // Use the first metric's label as the change type
+    const firstMetric = diff.metrics[0];
+    if (firstMetric && !('error' in firstMetric)) {
+      return firstMetric.label as ChangeType;
+    }
+  }
+  return null;
 }
 
 // look up + check every L1 link, starting one lookup per rate-limit slot without waiting for earlier ones to
@@ -236,7 +261,8 @@ async function analyzeLinks(
   config: AnalysisConfig,
   control: RunControl,
   start: number,
-  renderTimes: RenderTimes,
+  sessionId: string,
+  parentUrl: string,
 ) {
   let rateLimitHit = false;
 
@@ -268,7 +294,7 @@ async function analyzeLinks(
     // check every looked-up link for link rot (and diff it if it has a snapshot); the snapshot fetch goes
     // through waybackFetch, on the download clock (so it doesn't hold up the remaining lookups)
     if ('snapshot' in result) {
-      if (await diffAndSave(link, result.snapshot, analysis, update, isCurrent, config, start, renderTimes)) rateLimitHit = true;
+      if (await diffAndSave(link, result.snapshot, analysis, update, isCurrent, config, start, sessionId, parentUrl)) rateLimitHit = true;
     }
   };
 
