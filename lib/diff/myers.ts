@@ -8,7 +8,7 @@ import { diffArrays } from 'diff';
 import { ThresholdClassifier } from '../classify/threshold';
 import { htmlToBlocks } from '../parse/html';
 import type { DiffResult, TextRep } from './diff-interfaces';
-import { Differ } from './differ';
+import { Differ, type DifferAbout } from './differ';
 import { MAX_RUNS, shortenRun, type PreviewRun } from './preview';
 
 export type Granularity = 'word' | 'block';
@@ -20,14 +20,29 @@ export interface MyersDiff {
   counts: { equal: number; insert: number; delete: number }; // counts per op
 }
 
+const ABOUT: Record<Granularity, DifferAbout> = {
+  word: {
+    summary: 'Lines up the two versions word by word and finds the fewest words to add or remove.',
+    bestFor: 'Exact wording changes, with a precise inline diff.',
+    watchOut: 'Moved paragraphs show as deleted + re-added, and it needs a full diff just to get a score.',
+  },
+  block: {
+    summary: 'Same as myers-word, but compares whole paragraphs, headings, and list items.',
+    bestFor: 'A quick, cheap overview of which sections changed.',
+    watchOut: 'One changed word marks its whole paragraph as changed, so small edits score harshly.',
+  },
+};
+
 export class MyersDiffer extends Differ<TextRep, MyersDiff> {
   readonly name: string;
+  override readonly about: DifferAbout;
 
   constructor(private granularity: Granularity = 'word') {
     // this algorithm's own thresholds (without this, `super()` gets the defaults in lib/classify/threshold.ts)
     // TODO: PLACEHOLDER values (same as the defaults for now); to be set by experiments, maybe per granularity
     super(new ThresholdClassifier({ unchanged: 0.99, minor: 0.8 }));
     this.name = `myers-${granularity}`;
+    this.about = ABOUT[granularity];
   }
 
   // works anywhere, incl. the background script and Node (see lib/parse/html.ts)

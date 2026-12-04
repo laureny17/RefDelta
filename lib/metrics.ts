@@ -32,6 +32,11 @@ const L1_DIFFERS = uniqueByName(ALL_STRATEGIES.map((s) => s.L1));
 export const L0_ALGORITHMS = L0_DIFFERS.map((d) => d.name);
 export const L1_ALGORITHMS = L1_DIFFERS.map((d) => d.name);
 
+// each algorithm's description, for the popup's "About the algorithms" section (only differs that have one)
+export const ALGORITHM_ABOUT = uniqueByName([...L0_DIFFERS, ...L1_DIFFERS]).flatMap((d) =>
+  d.about ? [{ name: d.name, ...d.about }] : [],
+);
+
 // what the popup selects start on: the simplest + cheapest differ
 export const DEFAULT_L0_ALGORITHM = 'myers-block';
 export const DEFAULT_L1_ALGORITHM = 'myers-block';

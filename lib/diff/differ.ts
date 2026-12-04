@@ -29,9 +29,17 @@ export interface SimilarityResult {
     timings: Omit<Timings, "diffMs">;
 }
 
+// a plain-language description of an algorithm, for the popup's "About the algorithms" section. one sentence each
+export interface DifferAbout {
+    summary: string; // what it compares and how
+    bestFor: string; // what it's good at
+    watchOut: string; // its main weakness
+}
+
 // R: what the algorithm compares (see diff-interfaces.ts); D: the shape of its diff
 export abstract class Differ<R extends Representation, D = unknown> {
     abstract readonly name: string;
+    readonly about?: DifferAbout; // optional; without it, the popup leaves the algorithm out of its "About" section
 
     // by default, the general classifier. an algorithm can pass its own, e.g. with thresholds calibrated for its scores
     constructor(protected classifier: Classifier = new ThresholdClassifier()) {}

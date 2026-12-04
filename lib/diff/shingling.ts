@@ -10,7 +10,7 @@
 
 import { htmlToBlocks } from '../parse/html';
 import type { DiffResult, TextRep } from './diff-interfaces';
-import { Differ } from './differ';
+import { Differ, type DifferAbout } from './differ';
 import { MAX_RUNS, shortenRun, type PreviewRun } from './preview';
 
 // words per shingle. smaller k: more sensitive to small rewordings; larger k: more sensitive to word order
@@ -32,10 +32,16 @@ interface Shingled {
 
 export class ShinglingDiffer extends Differ<TextRep, ShinglingDiff> {
   readonly name: string;
+  override readonly about: DifferAbout;
 
   constructor(private k: number = DEFAULT_K) {
     super();
     this.name = `shingling-${k}`;
+    this.about = {
+      summary: `Splits each version into overlapping ${k}-word phrases and scores the share of phrases both have (Jaccard).`,
+      bestFor: "Fast scores for many links, since it doesn't need a diff; ignores text that only moved.",
+      watchOut: `Its inline diff is approximate, and one changed word affects ${k} phrases, so scores drop fast.`,
+    };
   }
 
   // the page's words, in order (shingles are built from them in shingle())
