@@ -5,6 +5,7 @@ import type { Differ, Timings } from './diff/differ';
 import type { Representation } from './diff/diff-interfaces';
 import { MyersDiffer } from './diff/myers';
 import type { PreviewRun } from './diff/preview';
+import { ShinglingDiffer } from './diff/shingling';
 import type { AnalysisConfig } from './analysis';
 
 // one way of analyzing a page: which differ runs on L0 (the page being analyzed), and which on each L1 link (the links on it)
@@ -19,6 +20,7 @@ export interface DiffStrategy {
 const ALL_STRATEGIES: DiffStrategy[] = [
   { L0: new MyersDiffer('word'), L1: new MyersDiffer('word') },
   { L0: new MyersDiffer('block'), L1: new MyersDiffer('block') },
+  { L0: new ShinglingDiffer(), L1: new ShinglingDiffer() },
 ];
 
 // every L0 / L1 differ. each differ runs once per page, even if several strategies use it (e.g. Myers on L0 with two
