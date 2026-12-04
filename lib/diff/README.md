@@ -116,7 +116,7 @@ So we can build concurrently:
 | algorithm                          | representation       | status                                                                                                     |
 | ---------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------- |
 | Myers (word / block)               | `TextRep`          | complete in `myers.ts`                                                                                   |
-| Shingling + Jaccard similarity     | `TextRep`          | ready to start                                                                                             |
+| Shingling + Jaccard similarity     | `TextRep`          | in `shingling.ts`; no preview yet, thresholds are placeholders                                             |
 | Content-defined chunking (FastCDC) | `TextRep`          | ready to start                                                                                             |
 | X-Diff (tree edit distance)        | `TreeRep`          | needs the page → tree parser first                                                                        |
 | BULD                               | `TreeRep`          | needs the page → tree parser first                                                                        |
