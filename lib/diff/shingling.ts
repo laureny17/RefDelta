@@ -10,8 +10,8 @@
 
 import { htmlToBlocks } from '../parse/html';
 import type { DiffResult, TextRep } from './diff-interfaces';
-import { Differ } from './differ';
-import { MAX_RUNS, shortenRun, type PreviewRun } from './preview';
+import { Differ, type DifferAbout } from './differ';
+import type { PreviewRun } from './preview';
 
 // words per shingle. smaller k: more sensitive to small rewordings; larger k: more sensitive to word order
 // TODO: maybe change? 4-word shingles are a common choice for web pages, can be tuned later
@@ -32,10 +32,16 @@ interface Shingled {
 
 export class ShinglingDiffer extends Differ<TextRep, ShinglingDiff> {
   readonly name: string;
+  override readonly about: DifferAbout;
 
   constructor(private k: number = DEFAULT_K) {
     super();
     this.name = `shingling-${k}`;
+    this.about = {
+      summary: `Splits each version into overlapping ${k}-word phrases and scores the share of phrases both have (Jaccard).`,
+      bestFor: "Fast scores for many links, since it doesn't need a diff; ignores text that only moved.",
+      watchOut: `Its inline diff is approximate, and one changed word affects ${k} phrases, so scores drop fast.`,
+    };
   }
 
   // the page's words, in order (shingles are built from them in shingle())
@@ -100,9 +106,9 @@ export class ShinglingDiffer extends Differ<TextRep, ShinglingDiff> {
     };
   }
 
-  // the inline diff's runs, in order, with long ones shortened (same as Myers' word preview)
-  override preview(diff: DiffResult<ShinglingDiff>): PreviewRun[] {
-    return diff.diff.changes.slice(0, MAX_RUNS).map(({ op, words }) => shortenRun({ op, text: words.join(' ') }));
+  // the inline diff's runs, in order (the popup's preview shortens these)
+  override runs(diff: DiffResult<ShinglingDiff>): PreviewRun[] {
+    return diff.diff.changes.map(({ op, words }) => ({ op, text: words.join(' ') }));
   }
 
   // every run of k consecutive words. a page with fewer than k words is one shingle (all its words), so short pages
