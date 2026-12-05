@@ -77,11 +77,19 @@ export type SimilarityMetrics =
   | { algorithm: string; timings: Omit<Timings, 'diffMs'>; similarity: number; label: string }
   | { algorithm: string; error: string };
 
-// for L0: each strategy's L0 differ (full diff + similarity)
-export function measureL0Diffs(snapshotHtml: string, liveHtml: string, config: AnalysisConfig): DifferMetrics[] {
-  return getL0Differs(config).map((differ) => {
+// for L0: each strategy's L0 differ (full diff + similarity).
+// `runs`: each differ's whole diff (see Differ.runs), keyed by algorithm, for the on-page overlay. kept apart from
+// `metrics` since it's the page's whole text: it's sent to the tab once instead of being saved with the results
+export function measureL0Diffs(
+  snapshotHtml: string,
+  liveHtml: string,
+  config: AnalysisConfig,
+): { metrics: DifferMetrics[]; runs: Record<string, PreviewRun[]> } {
+  const runs: Record<string, PreviewRun[]> = {};
+  const metrics = getL0Differs(config).map((differ): DifferMetrics => {
     try {
       const { diff, similarity, classification, timings } = differ.compare(snapshotHtml, liveHtml);
+      runs[diff.algorithm] = differ.runs(diff);
       return {
         algorithm: diff.algorithm,
         timings,
@@ -94,6 +102,7 @@ export function measureL0Diffs(snapshotHtml: string, liveHtml: string, config: A
       return { algorithm: differ.name, error: `${err}` };
     }
   });
+  return { metrics, runs };
 }
 
 // for each L1 link: each strategy's L1 differ, similarity only (see lib/linkDiff.ts)

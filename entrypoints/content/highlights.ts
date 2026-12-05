@@ -1,5 +1,5 @@
 // L1 link highlights, drawn in an overlay layer on top of the page (the page's own elements aren't changed or moved):
-// every <a> whose URL is an L1 link gets a translucent highlighter-style tint over its text, colored on a red -> green
+// every <a> whose URL is an L1 link gets a dashed border around it + a small link badge at its top-right corner, colored on a red -> green
 // spectrum by how similar the linked page is to its snapshot (link rot: red; no snapshot / failed: gray;
 // pending: dashed outline). hovering the link shows the details. styles: overlay.css
 
@@ -9,7 +9,7 @@ import { normalize } from '@/lib/parse/links';
 // how a link is highlighted; `kind` picks the style for results without a score (see overlay.css)
 interface LinkResult {
   kind: 'pending' | 'scored' | 'rot' | 'skipped' | 'failed' | 'stopped';
-  color?: string; // for 'scored': the tint, from the similarity (see spectrumColor)
+  color?: string; // for 'scored': the border + badge color, from the similarity (see spectrumColor)
   title: string; // first line of the hover details
   details: string[]; // more lines of hover details
 }
@@ -18,7 +18,9 @@ interface LinkResult {
 interface Highlight {
   anchor: HTMLAnchorElement;
   url: string; // the L1 link it points to
-  marks: HTMLElement[]; // one tint rectangle per line the link's text spans
+  box?: HTMLElement; // dashed border around the whole link
+  badge?: HTMLElement; // link icon at the box's top-right corner
+  clips?: Element[]; // the link + its ancestors that clip their content (see linkBox); found on first use
   result?: LinkResult;
 }
 
@@ -26,6 +28,7 @@ interface Highlight {
 // hue = green * similarity^EXPONENT. with 4: 0.99 -> green, 0.95 -> yellow-green, 0.8 -> orange, 0.5 -> red
 const SPECTRUM_EXPONENT = 4;
 const GREEN_HUE = 130;
+const BADGE_SIZE = 14; // px; also set in overlay.css
 
 export class LinkHighlights {
   private layer?: HTMLElement; // holds every mark + the tooltip; removed by clear()
@@ -74,7 +77,7 @@ export class LinkHighlights {
       if (!URL.canParse(anchor.href)) continue;
       const url = normalize(new URL(anchor.href)); // anchor.href is already resolved (incl. <base href>)
       if (!wanted.has(url)) continue;
-      const highlight: Highlight = { anchor, url, marks: [] };
+      const highlight: Highlight = { anchor, url };
       this.highlights.push(highlight);
       // listeners only (the <a> itself isn't changed), so the link still works as usual
       this.listen(anchor, 'mouseenter', () => this.showDetails(highlight));
@@ -103,27 +106,37 @@ export class LinkHighlights {
     });
   };
 
-  // one mark over each line box of each link (in page coordinates, since the layer is absolutely positioned at the
-  // top-left of the page); a link that isn't rendered (e.g. inside a collapsed menu) gets none
+  // a border around each link + a badge on its top-right corner (in page coordinates, since the layer is absolutely
+  // positioned at the top-left of the page); a link that isn't rendered (e.g. inside a collapsed menu) gets neither
   private reposition() {
     if (!this.layer) return;
     for (const highlight of this.highlights) {
-      const rects = [...highlight.anchor.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
-      while (highlight.marks.length < rects.length) {
-        const mark = document.createElement('refdelta-mark');
-        this.layer.insertBefore(mark, this.tooltip!); // tooltip stays on top
-        highlight.marks.push(mark);
+      const rect = linkBox(highlight);
+      if (!rect) {
+        highlight.box?.remove();
+        highlight.badge?.remove();
+        highlight.box = highlight.badge = undefined;
+        continue;
       }
-      for (const mark of highlight.marks.splice(rects.length)) mark.remove();
-      highlight.marks.forEach((mark, i) => {
-        const rect = rects[i]!;
-        place(mark, rect.left + window.scrollX, rect.top + window.scrollY);
-        mark.style.setProperty('width', `${rect.width}px`, 'important');
-        mark.style.setProperty('height', `${rect.height}px`, 'important');
-        mark.dataset.kind = highlight.result?.kind ?? 'pending';
-        if (highlight.result?.color) mark.style.setProperty('background-color', highlight.result.color, 'important');
-        else mark.style.removeProperty('background-color');
-      });
+      if (!highlight.box || !highlight.badge) {
+        highlight.box = document.createElement('refdelta-mark');
+        highlight.badge = document.createElement('refdelta-badge');
+        this.layer.insertBefore(highlight.box, this.tooltip!); // tooltip stays on top
+        this.layer.insertBefore(highlight.badge, this.tooltip!);
+      }
+      const pad = 2; // so the border doesn't sit right on the text
+      const left = rect.left + window.scrollX - pad;
+      const top = rect.top + window.scrollY - pad;
+      place(highlight.box, left, top);
+      highlight.box.style.setProperty('width', `${rect.width + 2 * pad}px`, 'important');
+      highlight.box.style.setProperty('height', `${rect.height + 2 * pad}px`, 'important');
+      place(highlight.badge, left + rect.width + 2 * pad - BADGE_SIZE / 2, top - BADGE_SIZE / 2);
+      for (const el of [highlight.box, highlight.badge]) {
+        el.dataset.kind = highlight.result?.kind ?? 'pending';
+        // scored links: their color from the similarity; the rest are colored by kind in overlay.css
+        if (highlight.result?.color) el.style.setProperty('--refdelta-color', highlight.result.color);
+        else el.style.removeProperty('--refdelta-color');
+      }
     }
   }
 
@@ -154,10 +167,54 @@ function place(el: HTMLElement, left: number, top: number) {
   el.style.setProperty('top', `${top}px`, 'important');
 }
 
-// similarity (0-1) -> a translucent tint from red (0) through yellow to green (1); see SPECTRUM_EXPONENT
+// similarity (0-1) -> a color from red (0) through yellow to green (1); see SPECTRUM_EXPONENT. darker than a tint
+// would be, so a thin dashed border + the white icon on the badge stay readable
 function spectrumColor(similarity: number): string {
   const hue = GREEN_HUE * Math.max(0, Math.min(1, similarity)) ** SPECTRUM_EXPONENT;
-  return `hsla(${hue.toFixed(0)}, 85%, 50%, 0.35)`;
+  return `hsl(${hue.toFixed(0)}, 80%, 40%)`;
+}
+
+// at most this many of a link's descendants are measured (a link around a whole card can contain a lot)
+const MAX_LINK_PARTS = 50;
+
+// the box around the visible part of a link: its own line boxes / box, plus every visible element inside it (links
+// often hold block-level content, e.g. a <div> with a background image, that their own line boxes don't cover), cut
+// down to what the link and its ancestors don't clip away. undefined if nothing of it can be seen: hidden or
+// transparent, a 1px screen-reader-only box, scrolled out of a carousel, ...
+function linkBox(highlight: Highlight): { left: number; top: number; width: number; height: number } | undefined {
+  const { anchor } = highlight;
+  if (!anchor.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return undefined;
+  const parts = [...anchor.querySelectorAll('*')]
+    .slice(0, MAX_LINK_PARTS)
+    .filter((el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+    .map((el) => el.getBoundingClientRect());
+  const rects = [...anchor.getClientRects(), ...parts].filter((r) => r.width > 1 && r.height > 1);
+  if (!rects.length) return undefined;
+  let left = Math.min(...rects.map((r) => r.left));
+  let top = Math.min(...rects.map((r) => r.top));
+  let right = Math.max(...rects.map((r) => r.right));
+  let bottom = Math.max(...rects.map((r) => r.bottom));
+
+  highlight.clips ??= clippingBoxes(anchor);
+  for (const clip of highlight.clips) {
+    const r = clip.getBoundingClientRect();
+    left = Math.max(left, r.left);
+    top = Math.max(top, r.top);
+    right = Math.min(right, r.right);
+    bottom = Math.min(bottom, r.bottom);
+  }
+  if (right - left < 2 || bottom - top < 2) return undefined;
+  return { left, top, width: right - left, height: bottom - top };
+}
+
+// the link itself + its ancestors that cut off content outside their box (overflow other than visible, or `clip`)
+function clippingBoxes(anchor: HTMLAnchorElement): Element[] {
+  const clips: Element[] = [];
+  for (let el: Element | null = anchor; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+    const style = getComputedStyle(el);
+    if (style.overflowX !== 'visible' || style.overflowY !== 'visible' || style.clip !== 'auto') clips.push(el);
+  }
+  return clips;
 }
 
 // a link's highlight: its result if it has one, otherwise pending (or stopped, if lookups stopped before it finished)

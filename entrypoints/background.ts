@@ -1,4 +1,4 @@
-import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, type Analysis, type AnalysisScope, type AnalysisUpdateMessage, type AnalysisConfig, type LinkLookup, type Times } from '@/lib/analysis';
+import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, type Analysis, type AnalysisScope, type AnalysisUpdateMessage, type AnalysisConfig, type L0ChangesMessage, type LinkLookup, type Times } from '@/lib/analysis';
 import { diffLink } from '@/lib/linkDiff';
 import type { PageContent } from '@/lib/parse/extract';
 import { DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS, measureL0Diffs } from '@/lib/metrics';
@@ -161,7 +161,14 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
   if (snapshot) {
     try {
       const snapshotHtml = await timed(times, 'snapshotDownload', () => fetchSnapshotHtml(snapshot));
-      await update({ differMetrics: await timed(times, 'differs', async () => measureL0Diffs(snapshotHtml, liveHtml, config)) });
+      const { metrics, runs } = await timed(times, 'differs', async () => measureL0Diffs(snapshotHtml, liveHtml, config));
+      await update({ differMetrics: metrics });
+      // the selected L0 differ's diff, for highlighting the changes on the page (a benchmark config can run several)
+      const algorithm = runs[config.l0Algorithm] ? config.l0Algorithm : Object.keys(runs)[0];
+      if (algorithm && isCurrent()) {
+        const message: L0ChangesMessage = { type: 'l0-changes', algorithm, runs: runs[algorithm]! };
+        browser.tabs.sendMessage(tabId, message).catch(() => {}); // see save()
+      }
     } catch (err) {
       await update({ metricsError: `${err}` });
     }
