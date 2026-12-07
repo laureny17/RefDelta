@@ -44,6 +44,25 @@ interface AnalysisRecord {
   timestamp: number;
 }
 
+// Run history for latency analysis
+export interface RunRecord {
+  id?: number;
+  url: string;
+  sessionId: string;
+  timestamp: number;
+  cacheHit: boolean;
+  times: {
+    total?: number;
+    page?: number;
+    snapshotLookup?: number;
+    snapshotDownload?: number;
+    differs?: number;
+    linkLookups?: number;
+  };
+  linkCount: number;
+  algorithm: string;
+}
+
 interface RefDeltaDB extends DBSchema {
   crawls: {
     key: number;
@@ -62,10 +81,19 @@ interface RefDeltaDB extends DBSchema {
       by_timestamp: number;
     };
   };
+  runs: {
+    key: number;
+    value: RunRecord;
+    indexes: {
+      by_session: string;
+      by_url: string;
+      by_timestamp: number;
+    };
+  };
 }
 
 const DB_NAME = "refdelta";
-const DB_VERSION = 2; // Incremented for new analyses store
+const DB_VERSION = 3; // v3: added runs store for latency tracking
 
 let dbPromise: Promise<IDBPDatabase<RefDeltaDB>> | null = null;
 
@@ -86,6 +114,14 @@ export function getDB() {
         if (oldVersion < 2 && !db.objectStoreNames.contains("analyses")) {
           const analysesStore = db.createObjectStore("analyses", { keyPath: "tabId" });
           analysesStore.createIndex("by_timestamp", "timestamp");
+        }
+
+        // Create runs store for latency tracking (v3)
+        if (oldVersion < 3 && !db.objectStoreNames.contains("runs")) {
+          const runsStore = db.createObjectStore("runs", { keyPath: "id", autoIncrement: true });
+          runsStore.createIndex("by_session", "sessionId");
+          runsStore.createIndex("by_url", "url");
+          runsStore.createIndex("by_timestamp", "timestamp");
         }
       },
     });
@@ -179,6 +215,81 @@ export async function getDiffHistory(url: string): Promise<CrawlRecord[]> {
   return records;
 }
 
+// --- Diff Cache Lookup ---
+
+export interface CachedDiff {
+  diff: DifferMetrics[];
+  crawlTimestamp: number;
+  sessionId: string;
+}
+
+// Get a cached diff for a URL if one exists and is recent enough
+// Returns null if no valid cache exists
+export async function getCachedDiff(
+  url: string,
+  maxAgeMs: number,
+  requiredAlgorithm?: string
+): Promise<CachedDiff | null> {
+  const record = await getLatest(url);
+  if (!record?.diff) return null;
+
+  // Check age
+  const age = Date.now() - record.crawl_timestamp;
+  if (age > maxAgeMs) return null;
+
+  // Check algorithm if specified
+  if (requiredAlgorithm) {
+    const hasAlgorithm = record.diff.some(m => m.algorithm === requiredAlgorithm);
+    if (!hasAlgorithm) return null;
+  }
+
+  return {
+    diff: record.diff,
+    crawlTimestamp: record.crawl_timestamp,
+    sessionId: record.session_id,
+  };
+}
+
+// Batch lookup: get cached diffs for multiple URLs in a single transaction
+// Returns a map of URL -> CachedDiff for URLs that have valid caches
+export async function getCachedDiffs(
+  urls: string[],
+  maxAgeMs: number,
+  requiredAlgorithm?: string
+): Promise<Map<string, CachedDiff>> {
+  const results = new Map<string, CachedDiff>();
+  const now = Date.now();
+  const cutoff = now - maxAgeMs;
+
+  const db = await getDB();
+  const tx = db.transaction("crawls", "readonly");
+  const index = tx.store.index("by_url_time");
+
+  // Single transaction, parallel cursor lookups
+  const lookups = urls.map(async (url) => {
+    // Get the most recent record for this URL
+    const range = IDBKeyRange.bound([url, cutoff], [url, Infinity]);
+    const cursor = await index.openCursor(range, "prev");
+    const record = cursor?.value;
+
+    if (!record?.diff) return;
+
+    if (requiredAlgorithm) {
+      const hasAlgorithm = record.diff.some(m => m.algorithm === requiredAlgorithm);
+      if (!hasAlgorithm) return;
+    }
+
+    results.set(url, {
+      diff: record.diff,
+      crawlTimestamp: record.crawl_timestamp,
+      sessionId: record.session_id,
+    });
+  });
+
+  await Promise.all(lookups);
+  return results;
+}
+
 // --- Analysis Storage ---
 
 // Save analysis for a tab
@@ -215,6 +326,45 @@ export async function clearOldAnalyses(daysOld: number = 7): Promise<number> {
   const db = await getDB();
   const cutoff = Date.now() - daysOld * 24 * 60 * 60 * 1000;
   const tx = db.transaction("analyses", "readwrite");
+  let deleted = 0;
+
+  for await (const cursor of tx.store.index("by_timestamp").iterate()) {
+    if (cursor.value.timestamp < cutoff) {
+      await cursor.delete();
+      deleted++;
+    }
+  }
+
+  await tx.done;
+  return deleted;
+}
+
+// --- Run History (for latency analysis) ---
+
+// Save a run record
+export async function saveRun(record: Omit<RunRecord, 'id'>): Promise<number> {
+  const db = await getDB();
+  return db.add("runs", record as RunRecord);
+}
+
+// Get all runs (sorted by timestamp, newest first)
+export async function getAllRuns(): Promise<RunRecord[]> {
+  const db = await getDB();
+  const runs = await db.getAllFromIndex("runs", "by_timestamp");
+  return runs.reverse(); // newest first
+}
+
+// Get runs for a session
+export async function getSessionRuns(sessionId: string): Promise<RunRecord[]> {
+  const db = await getDB();
+  return db.getAllFromIndex("runs", "by_session", sessionId);
+}
+
+// Clear old runs (older than N days)
+export async function clearOldRuns(daysOld: number = 7): Promise<number> {
+  const db = await getDB();
+  const cutoff = Date.now() - daysOld * 24 * 60 * 60 * 1000;
+  const tx = db.transaction("runs", "readwrite");
   let deleted = 0;
 
   for await (const cursor of tx.store.index("by_timestamp").iterate()) {
