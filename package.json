@@ -16,7 +16,8 @@
     "benchmark:simple": "tsx benchmark/simple.ts",
     "benchmark:dataset": "tsx benchmark/dataset.ts",
     "benchmark:playwright": "tsx benchmark/playwright.ts",
-    "benchmark:fetch": "tsx benchmark/fetch-dataset.ts"
+    "benchmark:storage": "tsx benchmark/storage-analysis.ts",
+    "benchmark:analyze": "tsx benchmark/analyze.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.0",
@@ -30,6 +31,7 @@
     "diff": "^9.0.0",
     "idb": "^8.0.4",
     "linkedom": "^0.18.15",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.15",
+    "ulid": "^3.0.2"
   }
 }

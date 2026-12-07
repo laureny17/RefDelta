@@ -25,7 +25,7 @@ a:hover {
 
 body {
   margin: 0;
-  min-width: 360px;
+  min-width: 420px;
 }
 
 h1 {
@@ -35,7 +35,7 @@ h1 {
 }
 
 #app {
-  padding: 1rem;
+  padding: 1.25rem;
 }
 
 /* date + algorithm selects: label on the left, control on the right */
@@ -49,6 +49,27 @@ h1 {
 .controls input,
 .controls select {
   font: inherit;
+}
+
+/* Full diffs toggle checkbox */
+.toggle-label {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+  cursor: pointer;
+  font-size: 0.9em;
+  opacity: 0.9;
+}
+
+.toggle-label input[type="checkbox"] {
+  width: 1em;
+  height: 1em;
+  cursor: pointer;
+}
+.toggle-label:hover {
+  opacity: 1;
 }
 
 /* "About the algorithms": collapsed by default, under the algorithm selects */

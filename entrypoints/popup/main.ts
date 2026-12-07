@@ -1,5 +1,5 @@
 import './style.css';
-import { ANALYSIS_SCOPES, analysisKey, LINK_COUNTS_PORT, type RunSettings, type Analysis, type AnalysisScope, type LinkCounts, type RunState } from '@/lib/analysis';
+import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, LINK_COUNTS_PORT, type RunSettings, type Analysis, type AnalysisScope, type LinkCounts, type RunState } from '@/lib/analysis';
 import { SHOW_DEV_METRICS } from '@/lib/devFlags';
 import { ALGORITHM_ABOUT, DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS } from '@/lib/metrics';
 import type { LinkDiff } from '@/lib/linkDiff';
@@ -7,6 +7,7 @@ import type { DifferMetrics } from '@/lib/metrics';
 import type { Snapshot } from '@/lib/wayback';
 import { LOOKUP_INTERVAL_MS } from '@/lib/waybackRateLimit';
 import { estimateText, roughDuration } from '@/lib/estimate';
+import { getAnalysis } from '@/lib/storage/storage';
 
 // each L1 link's status, shown as a badge at the start of its line (and counted in the links heading, in this order).
 // `kind` picks the badge color (see .link-status in style.css)
@@ -43,6 +44,10 @@ app.innerHTML = `
     <select id="l0-algorithm">${options(L0_ALGORITHMS)}</select>
     <label for="l1-algorithm">Link algorithm</label>
     <select id="l1-algorithm">${options(L1_ALGORITHMS)}</select>
+    <label class="toggle-label" for="full-diffs">
+      <input id="full-diffs" type="checkbox" title="Store full diffs for L1 links (uses more storage but enables diff history)">
+      <span>Store full L1 diffs</span>
+    </label>
   </div>
   <details class="algorithm-about">
     <summary>About the algorithms</summary>
@@ -76,6 +81,7 @@ const resumeButton = document.querySelector<HTMLButtonElement>('#resume')!;
 const stopButton = document.querySelector<HTMLButtonElement>('#stop')!;
 const scopeInputs = [...document.querySelectorAll<HTMLInputElement>('input[name="scope"]')];
 const progress = document.querySelector<HTMLParagraphElement>('#progress')!;
+const fullDiffsCheckbox = document.querySelector<HTMLInputElement>('#full-diffs')!;
 
 // one <option> per algorithm name
 function options(names: string[]): string {
@@ -96,9 +102,7 @@ function algorithmAbout(): string {
 }
 
 // display of results in popup is a TEMPORARY feature
-// background script does the work and saves results to storage.session -> closing the popup doesn't stop analysis
-// TEMPORARY: using storage.session for now;
-// TODO: replace/complement with IndexedDB
+// background script does the work and saves results to IndexedDB -> closing the popup doesn't stop analysis
 
 // Check if tab ID is provided in URL (for programmatic access, e.g. from benchmark)
 const urlParams = new URLSearchParams(window.location.search);
@@ -116,18 +120,38 @@ const key = analysisKey(tabId);
 const SCOPE_KEY = 'popupScope'; // storage.local: a popup convenience only, not part of any results
 const savedScope = (await browser.storage.local.get(SCOPE_KEY))[SCOPE_KEY] as AnalysisScope | undefined;
 setScope(savedScope && ANALYSIS_SCOPES.includes(savedScope) ? savedScope : 'visible');
+
+// Load saved full diffs preference (stored in session storage with the config)
+const savedConfig = (await browser.storage.session.get(CONFIG_KEY))[CONFIG_KEY] as { useFullL1Diffs?: boolean } | undefined;
+fullDiffsCheckbox.checked = savedConfig?.useFullL1Diffs ?? false;
+
+// Save full diffs preference when toggled
+fullDiffsCheckbox.addEventListener('change', async () => {
+  const currentConfig = (await browser.storage.session.get(CONFIG_KEY))[CONFIG_KEY] ?? {};
+  await browser.storage.session.set({ [CONFIG_KEY]: { ...currentConfig, useFullL1Diffs: fullDiffsCheckbox.checked } });
+});
 const scopeWarning = document.querySelector<HTMLParagraphElement>('#scope-warning')!;
 let linkCounts: LinkCounts | undefined; // filled in once the page answers (below)
 const LONG_RUN_MS = 2 * 60 * 1000; // warn before a full-page run longer than this
 let isRunActive = false; // set by renderRunControls; the warning is only for starting a run
 
 // show any results from an earlier run of the same page on this tab
-const stored = await browser.storage.session.get(key);
-render(stored[key] as Analysis | undefined);
+const stored = await getAnalysis(tabId);
+render(stored);
 
-// re-render whenever the background script re-saves progress
-browser.storage.session.onChanged.addListener((changes) => {
-  if (changes[key]) render(changes[key].newValue as Analysis | undefined);
+// Poll IndexedDB for updates (since IndexedDB doesn't have a native change listener)
+// The background script updates IndexedDB frequently, so we poll every 500ms when popup is open
+let pollInterval: number | null = setInterval(async () => {
+  const analysis = await getAnalysis(tabId);
+  render(analysis);
+}, 500);
+
+// Stop polling when popup closes
+window.addEventListener('unload', () => {
+  if (pollInterval !== null) {
+    clearInterval(pollInterval);
+    pollInterval = null;
+  }
 });
 
 for (const input of scopeInputs) {
@@ -204,7 +228,7 @@ function renderRunControls(runState: RunState | undefined) {
   pauseButton.hidden = runState !== 'running';
   resumeButton.hidden = runState !== 'paused';
   stopButton.hidden = !active;
-  for (const input of [dateInput, l0Select, l1Select, ...scopeInputs]) input.disabled = active;
+  for (const input of [dateInput, l0Select, l1Select, fullDiffsCheckbox, ...scopeInputs]) input.disabled = active;
   isRunActive = active;
 }
 
