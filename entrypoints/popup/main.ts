@@ -134,6 +134,7 @@ const scopeWarning = document.querySelector<HTMLParagraphElement>('#scope-warnin
 let linkCounts: LinkCounts | undefined; // filled in once the page answers (below)
 const LONG_RUN_MS = 2 * 60 * 1000; // warn before a full-page run longer than this
 let isRunActive = false; // set by renderRunControls; the warning is only for starting a run
+let resumeTimer: ReturnType<typeof setTimeout> | undefined; // re-renders when Resume becomes available (set by renderRunControls)
 
 // show any results from an earlier run of the same page on this tab
 const stored = await getAnalysis(tabId);
@@ -223,7 +224,6 @@ stopButton.addEventListener('click', () => browser.runtime.sendMessage({ type: '
 //   no run / done / stopped: Start; running: Pause + Stop; paused: Resume + Stop
 // after a Wayback rate limit, Resume is disabled until the block is over (the background checks this too)
 // the date + algorithm selects are locked during a run, so they always match what's running
-let resumeTimer: ReturnType<typeof setTimeout> | undefined; // re-renders when Resume becomes available
 function renderRunControls(analysis: Analysis | undefined) {
   const runState: RunState | undefined = analysis?.runState;
   const active = runState === 'running' || runState === 'paused';
