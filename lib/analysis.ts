@@ -1,3 +1,4 @@
+import type { PreviewRun } from './diff/preview';
 import type { LinkDiff, LinkDiffPhase } from './linkDiff';
 import type { DifferMetrics } from './metrics';
 import type { PageContent } from './parse/extract';
@@ -94,6 +95,15 @@ export interface RunSettings {
 export interface AnalysisUpdateMessage {
   type: 'analysis-update';
   analysis: Analysis;
+}
+
+// sent from the background to the tab's content script once the L0 page is diffed: the selected L0 differ's whole
+// diff, for highlighting the page's changes on it (see entrypoints/content/changes.ts). sent once, not saved with the
+// Analysis, since it's the page's whole text
+export interface L0ChangesMessage {
+  type: 'l0-changes';
+  algorithm: string;
+  runs: PreviewRun[];
 }
 
 // TEMPORARY: per-tab results are stored in storage.session (cleared when the browser closes)

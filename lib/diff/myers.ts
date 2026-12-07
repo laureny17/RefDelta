@@ -8,8 +8,8 @@ import { diffArrays } from 'diff';
 import { ThresholdClassifier } from '../classify/threshold';
 import { htmlToBlocks } from '../parse/html';
 import type { DiffResult, TextRep } from './diff-interfaces';
-import { Differ } from './differ';
-import { MAX_RUNS, shortenRun, type PreviewRun } from './preview';
+import { Differ, type DifferAbout } from './differ';
+import type { PreviewRun } from './preview';
 
 export type Granularity = 'word' | 'block';
 
@@ -20,14 +20,29 @@ export interface MyersDiff {
   counts: { equal: number; insert: number; delete: number }; // counts per op
 }
 
+const ABOUT: Record<Granularity, DifferAbout> = {
+  word: {
+    summary: 'Lines up the two versions word by word and finds the fewest words to add or remove.',
+    bestFor: 'Exact wording changes, with a precise inline diff.',
+    watchOut: 'Moved paragraphs show as deleted + re-added, and it needs a full diff just to get a score.',
+  },
+  block: {
+    summary: 'Same as myers-word, but compares whole paragraphs, headings, and list items.',
+    bestFor: 'A quick, cheap overview of which sections changed.',
+    watchOut: 'One changed word marks its whole paragraph as changed, so small edits score harshly.',
+  },
+};
+
 export class MyersDiffer extends Differ<TextRep, MyersDiff> {
   readonly name: string;
+  override readonly about: DifferAbout;
 
   constructor(private granularity: Granularity = 'word') {
     // this algorithm's own thresholds (without this, `super()` gets the defaults in lib/classify/threshold.ts)
     // TODO: PLACEHOLDER values (same as the defaults for now); to be set by experiments, maybe per granularity
     super(new ThresholdClassifier({ unchanged: 0.99, minor: 0.8 }));
     this.name = `myers-${granularity}`;
+    this.about = ABOUT[granularity];
   }
 
   // works anywhere, incl. the background script and Node (see lib/parse/html.ts)
@@ -54,11 +69,23 @@ export class MyersDiffer extends Differ<TextRep, MyersDiff> {
     };
   }
 
-  // the diff's runs, in order, with long ones shortened
-  override preview(diff: DiffResult<MyersDiff>): PreviewRun[] {
+  // the diff's runs, in order (the popup's preview + the on-page overlay show these).
+  // for blocks, a replaced block (deleted blocks followed right away by inserted ones) is refined word by word, so a
+  // paragraph with one edited word shows that word as changed, not the whole paragraph. only affects what's shown:
+  // the similarity still counts whole blocks
+  override runs(diff: DiffResult<MyersDiff>): PreviewRun[] {
     const { changes, granularity } = diff.diff;
-    const sep = granularity === 'block' ? '\n' : ' ';
-    return changes.slice(0, MAX_RUNS).map(({ op, tokens }) => shortenRun({ op, text: tokens.join(sep) }));
+    if (granularity === 'word') return changes.map(({ op, tokens }) => ({ op, text: tokens.join(' ') }));
+    const runs: PreviewRun[] = [];
+    for (let i = 0; i < changes.length; i++) {
+      const change = changes[i]!;
+      const next = changes[i + 1];
+      if (change.op === 'delete' && next?.op === 'insert') {
+        runs.push(...refineByWords(change.tokens, next.tokens));
+        i++; // the insert was handled too
+      } else runs.push({ op: change.op, text: change.tokens.join('\n') });
+    }
+    return runs;
   }
 
   private myers(oldRep: TextRep, newRep: TextRep): MyersDiff {
@@ -70,4 +97,21 @@ export class MyersDiffer extends Differ<TextRep, MyersDiff> {
     });
     return { granularity: this.granularity, changes, counts };
   }
+}
+
+// how long to spend refining one replaced stretch of blocks word by word before showing it as whole blocks instead
+// (a page that was mostly rewritten could otherwise take a while)
+const REFINE_TIMEOUT_MS = 50;
+
+// a word-level diff of replaced blocks (old blocks -> new blocks), or the blocks as a whole if that takes too long
+function refineByWords(oldBlocks: string[], newBlocks: string[]): PreviewRun[] {
+  const words = (blocks: string[]) => blocks.flatMap((b) => b.split(' '));
+  const changes = diffArrays(words(oldBlocks), words(newBlocks), { timeout: REFINE_TIMEOUT_MS });
+  if (!changes) {
+    return [
+      { op: 'delete', text: oldBlocks.join('\n') },
+      { op: 'insert', text: newBlocks.join('\n') },
+    ];
+  }
+  return changes.map((c) => ({ op: c.added ? 'insert' : c.removed ? 'delete' : 'equal', text: c.value.join(' ') }));
 }

@@ -6,7 +6,7 @@ DiffResult
 import type {  Classification,
     Classifier} from "../classify/classify-interface";
 import { ThresholdClassifier } from "../classify/threshold";
-import type { PreviewRun } from "./preview";
+import { MAX_RUNS, shortenRun, type PreviewRun } from "./preview";
 
 export interface CompareResult<D = unknown> {
     diff: DiffResult<D>;
@@ -29,9 +29,17 @@ export interface SimilarityResult {
     timings: Omit<Timings, "diffMs">;
 }
 
+// a plain-language description of an algorithm, for the popup's "About the algorithms" section. one sentence each
+export interface DifferAbout {
+    summary: string; // what it compares and how
+    bestFor: string; // what it's good at
+    watchOut: string; // its main weakness
+}
+
 // R: what the algorithm compares (see diff-interfaces.ts); D: the shape of its diff
 export abstract class Differ<R extends Representation, D = unknown> {
     abstract readonly name: string;
+    readonly about?: DifferAbout; // optional; without it, the popup leaves the algorithm out of its "About" section
 
     // by default, the general classifier. an algorithm can pass its own, e.g. with thresholds calibrated for its scores
     constructor(protected classifier: Classifier = new ThresholdClassifier()) {}
@@ -45,10 +53,16 @@ export abstract class Differ<R extends Representation, D = unknown> {
 
     protected abstract computeDiff(oldRep: R, newRep: R): DiffResult<D>;
 
-    // optional: a short, readable version of this algorithm's diff, for the popup (see preview.ts).
-    // not called by compare(); override it to show your algorithm's changes. default: nothing to show
-    preview(_diff: DiffResult<D>): PreviewRun[] {
+    // optional: the whole diff as text runs (unchanged / inserted / deleted) in the new page's order, for showing the
+    // changes on the page itself (see entrypoints/content/changes.ts). not called by compare(). default: nothing to show
+    runs(_diff: DiffResult<D>): PreviewRun[] {
         return [];
+    }
+
+    // a short, readable version of the diff, for the popup (see preview.ts): runs(), with long ones shortened.
+    // override only if your algorithm's preview should differ from that
+    preview(diff: DiffResult<D>): PreviewRun[] {
+        return this.runs(diff).slice(0, MAX_RUNS).map(shortenRun);
     }
 
     compare(oldHtml: string, newHtml: string): CompareResult<D> {

@@ -1,4 +1,4 @@
-import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, type Analysis, type AnalysisScope, type AnalysisUpdateMessage, type AnalysisConfig, type LinkLookup, type Times } from '@/lib/analysis';
+import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, type Analysis, type AnalysisScope, type AnalysisUpdateMessage, type AnalysisConfig, type L0ChangesMessage, type LinkLookup, type Times } from '@/lib/analysis';
 import { diffLink, type LinkDiff } from '@/lib/linkDiff';
 import type { PageContent } from '@/lib/parse/extract';
 import { DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS, measureL0Diffs, type DifferMetrics } from '@/lib/metrics';
@@ -168,11 +168,19 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
       // Use cached diff
       l0CacheHit = true;
       await update({ differMetrics: cachedL0.diff });
+      // TODO: could also cache/restore L0 changes for highlighting, but would need to store `runs` too
     } else {
       try {
         const snapshotHtml = await timed(times, 'snapshotDownload', () => fetchSnapshotHtml(snapshot));
-        const differMetrics = await timed(times, 'differs', async () => measureL0Diffs(snapshotHtml, liveHtml, config));
-        await update({ differMetrics });
+        const { metrics, runs } = await timed(times, 'differs', async () => measureL0Diffs(snapshotHtml, liveHtml, config));
+        await update({ differMetrics: metrics });
+
+        // the selected L0 differ's diff, for highlighting the changes on the page (a benchmark config can run several)
+        const algorithm = runs[config.l0Algorithm] ? config.l0Algorithm : Object.keys(runs)[0];
+        if (algorithm && isCurrent()) {
+          const message: L0ChangesMessage = { type: 'l0-changes', algorithm, runs: runs[algorithm]! };
+          browser.tabs.sendMessage(tabId, message).catch(() => {}); // see save()
+        }
 
         // Save L0 diff to IndexedDB for future cache hits
         const l0CrawlRecord: CrawlRecord = {
@@ -183,7 +191,7 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
           crawl_timestamp: Date.now(),
           change_type: null, // L0 doesn't have a single change type
           parent_url: null, // L0 has no parent
-          diff: differMetrics,
+          diff: metrics,
         };
         saveCrawl(l0CrawlRecord).catch(() => {}); // Fire and forget
       } catch (err) {

@@ -1,7 +1,7 @@
 import './style.css';
 import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, LINK_COUNTS_PORT, type RunSettings, type Analysis, type AnalysisScope, type LinkCounts, type RunState } from '@/lib/analysis';
 import { SHOW_DEV_METRICS } from '@/lib/devFlags';
-import { DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS } from '@/lib/metrics';
+import { ALGORITHM_ABOUT, DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS } from '@/lib/metrics';
 import type { LinkDiff } from '@/lib/linkDiff';
 import type { DifferMetrics } from '@/lib/metrics';
 import type { Snapshot } from '@/lib/wayback';
@@ -49,6 +49,10 @@ app.innerHTML = `
       <span>Store full L1 diffs</span>
     </label>
   </div>
+  <details class="algorithm-about">
+    <summary>About the algorithms</summary>
+    ${algorithmAbout()}
+  </details>
   <div class="scope" role="radiogroup" aria-label="What to analyze">
     <label><input type="radio" name="scope" value="visible"><span>Visible<small data-estimate="visible"></small></span></label>
     <label><input type="radio" name="scope" value="select"><span>Select<small>pick on page</small></span></label>
@@ -82,6 +86,19 @@ const fullDiffsCheckbox = document.querySelector<HTMLInputElement>('#full-diffs'
 // one <option> per algorithm name
 function options(names: string[]): string {
   return names.map((name) => `<option value="${name}">${name}</option>`).join('');
+}
+
+// one entry per algorithm: its name, what it does, what it's best for, and its main weakness (from each differ's `about`)
+function algorithmAbout(): string {
+  return ALGORITHM_ABOUT.map(
+    ({ name, summary, bestFor, watchOut }) => `
+      <section>
+        <h2>${name}</h2>
+        <p>${summary}</p>
+        <p><b>Best for:</b> ${bestFor}</p>
+        <p><b>Watch out:</b> ${watchOut}</p>
+      </section>`,
+  ).join('');
 }
 
 // display of results in popup is a TEMPORARY feature
