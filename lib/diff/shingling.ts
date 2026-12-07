@@ -106,7 +106,7 @@ export class ShinglingDiffer extends Differ<TextRep, ShinglingDiff> {
     };
   }
 
-  // the inline diff's runs, in order (the popup's preview shortens these)
+  // the inline diff's runs, in order (the on-page overlay shows these)
   override runs(diff: DiffResult<ShinglingDiff>): PreviewRun[] {
     return diff.diff.changes.map(({ op, words }) => ({ op, text: words.join(' ') }));
   }

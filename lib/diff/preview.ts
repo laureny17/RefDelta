@@ -1,5 +1,5 @@
-// a short, human-readable version of a diff, for showing in the popup (see Differ.preview)
-// shared by all algorithms so the popup can show any of them the same way
+// PreviewRun: the format of Differ.runs(), shared by all algorithms so the L0 overlay can show any of them the same way.
+// the rest (MAX_RUNS, shortenRun) is only for the deprecated Differ.preview(); new algorithms don't need it
 
 // one stretch of text that's all unchanged, all inserted, or all deleted
 export interface PreviewRun {

@@ -75,7 +75,7 @@ Each diff algorithm / differ compares two versions of a page: the snapshot (old)
   - Usually strategies would use the same algorithm for both (e.g. { L0: new MyersDiffer('word'), L1: new MyersDiffer('word') }), but they can differ (e.g. we could try Myers on the L0 page, a cheaper algorithm on L1 links)
   - For now, every strategy in this list runs; each differ runs only once per page, even if several strategies use it (differs are told apart by name)
     - TODO: Allow user to select the one algorithm (or multiple? idk, design decision) that they want to run
-- measureL0Diffs(snapshotHtml, liveHtml): runs each strategy's L0 differ's compare() on the L0 page (full diff + similarity, with previews)
+- measureL0Diffs(snapshotHtml, liveHtml): runs each strategy's L0 differ's compare() on the L0 page (full diff + similarity, with the runs for the overlay)
 - measureL1Similarities(snapshotHtml, liveHtml): runs each strategy's L1 differ's similarity() on every L1 link (similarity only, no diff kept)
   - Whether that needs a full diff internally depends on the algorithm: Myers computes one to get its similarity; Shingling + Jaccard doesn't
 - Each differ runs inside a try/catch: if yours throws, its row in the popup shows the error (on a link, it just says <algorithm> failed), and the other differs still run
@@ -92,9 +92,10 @@ Each diff algorithm / differ compares two versions of a page: the snapshot (old)
     - diff is passed in when a diff was just computed (L0 page), so you can reuse it if your similarity comes from the diff (Myers does)
     - Must also work when diff is undefined: similarity() calls it without one, which is what happens for every L1 link
     - Handle empty pages: if both are empty, return 1 (don't divide by 0)
-  - preview(diff) (optional): a short readable version of your diff for the popup: a list of { op: 'equal' | 'insert' | 'delete', text }.
-    - Can use MAX_RUNS and shortenRun() helper from preview.ts to help keep it short
-    - Skip it and the popup just shows no preview; no biggie
+  - runs(diff) (needed for L0): your whole diff as a list of { op: 'equal' | 'insert' | 'delete', text }, in the new page's order. The overlay uses it to highlight the changes on the page
+    - Include the unchanged text too: it's used to find where the changes go on the page
+    - Skip it if your algorithm is only used for L1; on L0, no changes would be shown without it
+    - No need to write preview(): it's deprecated and not shown anywhere
 - You don't write or change these (the base class does them):
   - compare(oldHtml, newHtml): runs parse (both pages) → computeDiff → computeSimilarity
   - similarity(oldHtml, newHtml): runs parse → computeSimilarity only (no diff)
@@ -126,18 +127,18 @@ Each diff algorithm / differ compares two versions of a page: the snapshot (old)
 - computeDiff: diffArrays(oldTokens, newTokens) from the diff npm package (Myers' algorithm) → the old text turned into the new one as runs of equal / inserted / deleted tokens, plus a count of each
 - computeSimilarity: 2 * equal / (old tokens + new tokens). Uses the diff's counts if given (L0 page), otherwise runs the diff itself (L1 links)
   - e.g. old = "a b c d", new = "a b x d" → 3 equal tokens, 8 total → 2 * 3/8 = 75%
-- preview: the runs, shortened
+- runs: the diff's equal / inserted / deleted runs as text, for the overlay
 
 # GUIDE: Adding a diff algorithm (full template in lib/diff/README.md)
 
 1. Branch off the latest main: git checkout main && git pull && npm install && git checkout -b <your-name>/<algorithm>
-2. Create lib/diff/<name>.ts: copy the template from lib/diff/README.md (or start from myers.ts) and fill in name, parse, computeDiff, computeSimilarity and optionally preview
+2. Create lib/diff/<name>.ts: copy the template from lib/diff/README.md (or start from myers.ts) and fill in name, parse, computeDiff, computeSimilarity and runs (runs is only needed for L0)
 3. Add one line at the end of STRATEGIES in lib/metrics.ts: { L0: new MyDiffer(), L1: new MyDiffer() }, (plus the import at the top of that file)
    1. To try your algorithm only on L1 links, pair it with an existing L0 differ instead, e.g. { L0: new MyersDiffer('word'), L1: new MyDiffer() },
 4. Run npm run compile. It checks for type errors and shouldn't report any
 5. Run npm run dev. This builds the extension and opens a browser with it loaded (it also reloads when you save)
 6. Open any page (that’s likely on Wayback), click the extension icon, click Analyze this page, and check:
    1. "Differ metrics" table: a row for your algorithm with times, diff size, similarity and label (or an error message if it threw), if it's an L0 differ
-   2. Your diff preview below the table (if you wrote preview)
+   2. Your diff highlighted on the page itself: added text in green, removed text struck through (needs runs), if it's an L0 differ
    3. L1 link list: each diffed link shows your algorithm's similarity next to Myers', if it's an L1 differ. This also checks that your computeSimilarity works without a diff.
 7. NOTE: Only change your own file + your one line in STRATEGIES. No need to edit differ.ts, diff-interfaces.ts, preview.ts, metrics.ts (except that line) or lib/parse/, which are shared by every algorithm (unless adding shared resources / making shared fixes, etc.)
