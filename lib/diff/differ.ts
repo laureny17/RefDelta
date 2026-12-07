@@ -53,14 +53,13 @@ export abstract class Differ<R extends Representation, D = unknown> {
 
     protected abstract computeDiff(oldRep: R, newRep: R): DiffResult<D>;
 
-    // optional: the whole diff as text runs (unchanged / inserted / deleted) in the new page's order, for showing the
+    // needed for L0: the whole diff as text runs (unchanged / inserted / deleted) in the new page's order, for showing the
     // changes on the page itself (see entrypoints/content/changes.ts). not called by compare(). default: nothing to show
     runs(_diff: DiffResult<D>): PreviewRun[] {
         return [];
     }
 
-    // a short, readable version of the diff, for the popup (see preview.ts): runs(), with long ones shortened.
-    // override only if your algorithm's preview should differ from that
+    /** @deprecated not shown anywhere anymore; write runs() instead (the L0 overlay shows it) */
     preview(diff: DiffResult<D>): PreviewRun[] {
         return this.runs(diff).slice(0, MAX_RUNS).map(shortenRun);
     }
