@@ -57,7 +57,7 @@ export type LinkDiffPhase =
 // (then it's only checked for link rot)
 // `onPhase`: called as each step starts; not awaited, so e.g. saving progress doesn't delay the step or add to its time
 // `config`: analysis configuration (e.g., whether to compute full diffs for L1)
-// throws WaybackRateLimitedError if Wayback rate-limits the snapshot fetch, so the caller can stop
+// throws WaybackRateLimitedError if Wayback rate-limits the snapshot fetch, so the caller can pause and retry
 export async function diffLink(
   link: string,
   snapshot: Snapshot | null,

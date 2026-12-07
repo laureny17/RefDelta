@@ -22,7 +22,7 @@ const STATUS_KINDS = {
   'no snapshot': 'skipped',
   'not diffed': 'skipped',
   'failed': 'error',
-  'stopped': 'stopped', // lookups stopped (e.g. Wayback rate limit) before this link finished
+  'stopped': 'stopped', // the user stopped the run before this link finished
 } as const;
 const STATUS_LABELS = Object.keys(STATUS_KINDS) as StatusLabel[];
 type StatusLabel = keyof typeof STATUS_KINDS;
@@ -134,6 +134,7 @@ const scopeWarning = document.querySelector<HTMLParagraphElement>('#scope-warnin
 let linkCounts: LinkCounts | undefined; // filled in once the page answers (below)
 const LONG_RUN_MS = 2 * 60 * 1000; // warn before a full-page run longer than this
 let isRunActive = false; // set by renderRunControls; the warning is only for starting a run
+let resumeTimer: ReturnType<typeof setTimeout> | undefined; // re-renders when Resume becomes available (set by renderRunControls)
 
 // show any results from an earlier run of the same page on this tab
 const stored = await getAnalysis(tabId);
@@ -221,30 +222,48 @@ stopButton.addEventListener('click', () => browser.runtime.sendMessage({ type: '
 
 // buttons follow the SAVED run state (not anything local to the popup), so reopening the popup mid-run shows the right ones:
 //   no run / done / stopped: Start; running: Pause + Stop; paused: Resume + Stop
+// after a Wayback rate limit, Resume is disabled until the block is over (the background checks this too)
 // the date + algorithm selects are locked during a run, so they always match what's running
-function renderRunControls(runState: RunState | undefined) {
+function renderRunControls(analysis: Analysis | undefined) {
+  const runState: RunState | undefined = analysis?.runState;
   const active = runState === 'running' || runState === 'paused';
   startButton.hidden = active;
   pauseButton.hidden = runState !== 'running';
   resumeButton.hidden = runState !== 'paused';
   stopButton.hidden = !active;
+  const waitMs = (analysis?.rateLimitedUntil ?? 0) - Date.now();
+  resumeButton.disabled = waitMs > 0;
+  clearTimeout(resumeTimer);
+  if (waitMs > 0) {
+    resumeTimer = setTimeout(() => {
+      renderRunControls(analysis);
+      renderProgress(analysis);
+    }, waitMs + 100); // a bit late, so the time has definitely passed
+  }
   for (const input of [dateInput, l0Select, l1Select, fullDiffsCheckbox, ...scopeInputs]) input.disabled = active;
   isRunActive = active;
 }
 
 // L1 progress, e.g. "38/50 links · ~30 s left".
-// shown whenever there are links to check, with or without SHOW_DEV_METRICS
+// shown whenever there are links to check, with or without SHOW_DEV_METRICS (and during a rate-limit pause, which can
+// also happen before the links, on the page's own snapshot)
 function renderProgress(analysis: Analysis | undefined) {
   const links = analysis?.linksToLookUp;
-  progress.hidden = !links;
-  if (!analysis || !links) return;
+  const rateLimit = analysis?.rateLimitedUntil ? rateLimitText(analysis.rateLimitedUntil) : undefined;
+  progress.hidden = !links && !rateLimit;
+  if (!analysis) return;
+  if (!links) {
+    progress.textContent = rateLimit ?? '';
+    return;
+  }
   const { linkPhases = {}, linkLookups = {}, linkDiffs = {} } = analysis;
 
   // a link is finished once it has a diff result, or its lookup failed (then it's never diffed)
   const finished = links.filter((link) => linkDiffs[link] || 'error' in (linkLookups[link] ?? {})).length;
   let text = `${finished}/${links.length} links`;
 
-  if (analysis.runState === 'paused') text += ' · paused';
+  if (rateLimit) text += ` · ${rateLimit}`;
+  else if (analysis.runState === 'paused') text += ' · paused';
   else if (analysis.runState === 'running') {
     // each link waits for one lookup slot (24/min), which is the bottleneck; the rest (live fetch, snapshot download
     // at ~456/min, diffing) mostly overlaps with later lookups. optimistic: other tabs' lookups share the same clock
@@ -254,9 +273,15 @@ function renderProgress(analysis: Analysis | undefined) {
   progress.textContent = text;
 }
 
+// why the run paused itself, and when it can be resumed
+function rateLimitText(until: number): string {
+  if (Date.now() >= until) return 'paused by the Wayback rate limit; ready to resume';
+  const time = new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  return `paused: Wayback rate limit reached. You can resume at ${time}`;
+}
 
 function render(analysis: Analysis | undefined) {
-  renderRunControls(analysis?.runState);
+  renderRunControls(analysis);
   renderProgress(analysis);
   if (!analysis) return; // not analyzed yet
   // Don't overwrite a date while the user is editing it as background progress re-renders.
@@ -325,7 +350,6 @@ function devMetricsBox(analysis: Analysis, links: string[], open: Set<string | u
       ? `${duration(diffed.reduce((sum, d) => sum + d.durationMs, 0) / diffed.length)} total · ${duration(computeTotal / diffed.length)} compute`
       : '–'],
   ];
-  if (analysis.linkLookupsStopped) l1Rows.push(['stopped', analysis.linkLookupsStopped]);
   addGroup(table, `L1 · ${analysis.l1Algorithm ?? '?'}`, l1Rows);
 
   box.append(
@@ -380,8 +404,8 @@ function linkItem(link: string, { label, details }: LinkStatus): (string | Node)
 // a link's status: its result if it has one, otherwise the step it's on (see LinkPhase in lib/analysis.ts)
 function linkStatus(link: string, analysis: Analysis): LinkStatus {
   const { linkPhases = {}, linkLookups = {}, linkDiffs = {} } = analysis;
-  // links that never got a result because lookups stopped (Wayback rate limit, or the user's stop button)
-  const stopped = analysis.linkLookupsStopped ?? (analysis.runState === 'stopped' ? 'stopped by user' : undefined);
+  // links that never got a result because the user stopped the run
+  const stopped = analysis.runState === 'stopped';
   // L1 lookups only start after the page's own snapshot lookup + diff
   if (!analysis.linksToLookUp) {
     return { label: 'waiting: lookup', details: ["waiting for the page's own snapshot + diff to finish first"] };
