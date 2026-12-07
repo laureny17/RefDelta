@@ -22,7 +22,7 @@ Open a page, click **Analyze this page**, and RefDelta:
 - **Scope:** which links to check. Visible links only (the default), blocks you pick on the page, or the full page. Each option shows its link count and an estimated time.
 - **Date:** compare against the snapshot closest to a date, or the latest one.
 - **Algorithms:** which differ to use for L0 and for L1, with an "About the algorithms" section explaining each.
-- **Results:** the L0 similarity, label (unchanged / minor / major), timings and a preview of the diff, plus each L1 link's status. A run can be paused, resumed or stopped, and keeps going if the popup is closed.
+- **Results:** the L0 similarity, label (unchanged / minor / major) and timings, plus each L1 link's status. A run can be paused, resumed or stopped, and keeps going if the popup is closed.
 
 ## How it works
 

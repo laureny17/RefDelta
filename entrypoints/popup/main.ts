@@ -3,7 +3,6 @@ import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, LINK_COUNTS_PORT, type RunSet
 import { SHOW_DEV_METRICS } from '@/lib/devFlags';
 import { ALGORITHM_ABOUT, DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS } from '@/lib/metrics';
 import type { LinkDiff } from '@/lib/linkDiff';
-import type { DifferMetrics } from '@/lib/metrics';
 import type { Snapshot } from '@/lib/wayback';
 import { LOOKUP_INTERVAL_MS } from '@/lib/waybackRateLimit';
 import { estimateText, roughDuration } from '@/lib/estimate';
@@ -311,7 +310,7 @@ function render(analysis: Analysis | undefined) {
 }
 
 // DEV ONLY (SHOW_DEV_METRICS): overall metrics for the run, as one table of grouped rows
-// (time per step, the L0 differ's stats, L1 totals), then collapsible L0 diff preview(s) + the per-link list.
+// (time per step, the L0 differ's stats, L1 totals), then the collapsible per-link list.
 // per-link metrics will move next to each link's badge in the overlay
 function devMetricsBox(analysis: Analysis, links: string[], open: Set<string | undefined>): HTMLElement {
   const { times = {}, totalDurationMs, linkDiffs = {} } = analysis;
@@ -354,7 +353,6 @@ function devMetricsBox(analysis: Analysis, links: string[], open: Set<string | u
 
   box.append(
     table,
-    ...diffPreviews(analysis, open),
     expandableList('links', `${links.length} links`, links.map((link, i) => linkItem(link, statuses[i]!)), open),
   );
   return box;
@@ -468,37 +466,6 @@ function l0Rows(analysis: Analysis): Row[] {
       [name('diff size'), `${(r.sizeBytes / 1024).toFixed(1)} KB`],
       [name('similarity'), `${(r.similarity * 100).toFixed(1)}% (${r.label}; placeholder thresholds)`],
     ];
-  });
-}
-
-// one collapsible preview of each L0 differ's diff: inserted text green, deleted red, unchanged dimmed (see style.css).
-// TEMPORARY until the overlay highlights the L0 diff on the page itself
-function diffPreviews(analysis: Analysis, open: Set<string | undefined>): HTMLElement[] {
-  const ok = (analysis.differMetrics ?? []).filter((r): r is Extract<DifferMetrics, { timings: unknown }> => !('error' in r));
-  return ok.map(({ algorithm, preview }) => {
-    // nothing to expand (e.g. the differ has no preview()); "0 changed runs" would wrongly suggest nothing changed
-    if (!preview.length) {
-      const note = document.createElement('p');
-      note.textContent = `${algorithm}: no preview`;
-      return note;
-    }
-    const key = `preview-${algorithm}`; // keeps it expanded across re-renders, like expandableList
-    const details = document.createElement('details');
-    details.dataset.key = key;
-    details.open = open.has(key);
-    const summary = document.createElement('summary');
-    summary.textContent = `L0 diff preview (${algorithm}): ${preview.filter((p) => p.op !== 'equal').length} changed runs`;
-    const body = document.createElement('div');
-    body.className = 'diff-preview';
-    // each run of equal/inserted/deleted tokens becomes a span styled by its op
-    for (const { op, text } of preview) {
-      const span = document.createElement('span');
-      span.className = op;
-      span.textContent = text + ' ';
-      body.append(span);
-    }
-    details.append(summary, body);
-    return details;
   });
 }
 

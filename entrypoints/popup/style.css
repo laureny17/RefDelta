@@ -235,22 +235,6 @@ button:focus-visible {
 .dev-metrics details {
   margin-top: 0.4rem;
 }
-.diff-preview {
-  white-space: pre-wrap;
-  font-size: 0.85em;
-  max-height: 300px;
-  overflow-y: auto;
-}
-.diff-preview .equal {
-  opacity: 0.6;
-}
-.diff-preview .insert {
-  background: rgba(46, 160, 67, 0.35);
-}
-.diff-preview .delete {
-  background: rgba(248, 81, 73, 0.35);
-  text-decoration: line-through;
-}
 
 /* TEMPORARY: L1 link list, one status badge at the start of each line (see linkItem in main.ts) */
 details[data-key='links'] ol {
