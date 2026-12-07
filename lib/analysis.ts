@@ -20,6 +20,7 @@ export interface AnalysisConfig {
 export interface Analysis {
   error?: string; // analysis failed
   runState?: RunState;
+  rateLimitedUntil?: number; // set while paused by a Wayback rate limit (429): when the run can be resumed (ms since epoch)
   requestedDate?: string; // YYYY-MM-DD selected by the user; undefined = latest L0 snapshot
   scope?: AnalysisScope; // which part of the page this run covers (picked in the popup)
   l0Algorithm?: string; // differ picked in the popup for L0
@@ -32,7 +33,6 @@ export interface Analysis {
   linksToLookUp?: string[]; // the L1 links we'll look up snapshots for (every link on the page); set when the L1 stage starts
   linkPhases?: Record<string, LinkPhase>; // keyed by link URL: the step each link is on; missing = not started (waiting for a rate-limit slot)
   linkLookups?: Record<string, LinkLookup>; // keyed by link URL; missing = not looked up yet
-  linkLookupsStopped?: string; // why link lookups stopped early (e.g. Wayback rate limit)
   linkDiffs?: Record<string, LinkDiff>; // keyed by link URL, for links with a snapshot; missing = not diffed (yet)
   totalDurationMs?: number; // sum of each link lookup's own time (lookups overlap, so this isn't time waited)
   times?: Times;
@@ -56,9 +56,10 @@ export const LINK_COUNTS_PORT = 'link-counts';
 
 // whether the run is still going (set from the popup's pause / resume / stop buttons)
 //   running: in progress
-//   paused: no new L1 lookups start until resumed (ones already sent still finish)
+//   paused: no new L1 lookups start until resumed (ones already sent still finish). also set automatically when Wayback
+//     rate-limits us; then it can't be resumed until rateLimitedUntil
 //   stopped: stopped by the user; no new lookups start, results so far are kept
-//   done: finished on its own (incl. failing, or Wayback rate-limiting us; see error / linkLookupsStopped)
+//   done: finished on its own (incl. failing; see error)
 export type RunState = 'running' | 'paused' | 'stopped' | 'done';
 
 // wall-clock time (ms) of each step, i.e. how long we actually wait; missing = not started/done yet
@@ -71,8 +72,7 @@ export interface Times {
   linkLookups?: number; // first L1 lookup started -> latest lookup/diff finished (incl. waiting for slots); updates as it runs
 }
 
-// the step one L1 link is on. stays at the last step started, so a result in linkLookups/linkDiffs
-// (or linkLookupsStopped) takes precedence over it
+// the step one L1 link is on. stays at the last step started, so a result in linkLookups/linkDiffs takes precedence over it
 export type LinkPhase =
   | 'lookingUp' // CDX request for a snapshot near the L0 snapshot sent (or about to be, within its slot)
   | LinkDiffPhase; // checking the live page / downloading the snapshot (see lib/linkDiff.ts)

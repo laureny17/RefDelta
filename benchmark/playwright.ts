@@ -268,10 +268,16 @@ async function analyzeUrl(
       }
 
       // complete once the background marks the run finished: every lookup AND every L1 diff settled
-      // (incl. failing, or stopping on a Wayback rate limit; see RunState in lib/analysis.ts)
+      // (incl. failing; see RunState in lib/analysis.ts)
       if (analysis.runState === 'done' || analysis.runState === 'stopped') {
         complete = true;
         console.log(`       ✅ Complete!`);
+        break;
+      }
+      // a rate-limited run waits for the user to resume it, which nobody will here: keep the partial results
+      if (analysis.rateLimitedUntil) {
+        complete = true;
+        console.log(`       ⚠️  Wayback rate limit hit; saving partial results`);
         break;
       }
     }
@@ -309,7 +315,9 @@ async function analyzeUrl(
       linkStats: {
         total: analysis.linksToLookUp?.length || 0,
         analyzed: Object.keys(analysis.linkLookups || {}).length,
-        stopped: analysis.linkLookupsStopped,
+        stopped: analysis.rateLimitedUntil
+          ? `Wayback rate limit hit; blocked until ${new Date(analysis.rateLimitedUntil).toLocaleTimeString()}`
+          : undefined,
       },
       linkMetrics: analysis.linksToLookUp?.map((url) => {
         const lookup = analysis.linkLookups?.[url];

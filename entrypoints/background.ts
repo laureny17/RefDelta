@@ -76,11 +76,11 @@ async function controlTab(tabId: number, action: 'pause-tab' | 'resume-tab' | 's
     run.control.pause();
     await run.update({ runState: 'paused' });
   } else if (action === 'resume-tab') {
-    run.control.resume();
-    await run.update({ runState: 'running' });
+    if (!run.control.resume()) return; // still rate-limited (the popup's button is disabled until then)
+    await run.update({ runState: 'running', rateLimitedUntil: undefined });
   } else {
     run.control.stop();
-    await run.update({ runState: 'stopped' });
+    await run.update({ runState: 'stopped', rateLimitedUntil: undefined });
   }
 }
 
@@ -146,10 +146,13 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
 
   // Find either the latest L0 snapshot or the one closest to the requested date. Noon makes a
   // date-only selection neutral with respect to captures earlier/later on that calendar day.
+  // (timed() is inside pauseOnRateLimit, so a step's time doesn't include a rate-limit pause)
   let snapshot: Snapshot | null = null;
   try {
     const targetTimestamp = requestedDate ? `${requestedDate.replaceAll('-', '')}120000` : undefined;
-    snapshot = await timed(times, 'snapshotLookup', () => findSnapshot(livePage.url, targetTimestamp));
+    snapshot = await pauseOnRateLimit(control, update, () =>
+      timed(times, 'snapshotLookup', () => findSnapshot(livePage.url, targetTimestamp)),
+    );
     await update({ snapshot });
   } catch (err) {
     await update({ snapshotError: `${err}` });
@@ -171,7 +174,9 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
       // TODO: could also cache/restore L0 changes for highlighting, but would need to store `runs` too
     } else {
       try {
-        const snapshotHtml = await timed(times, 'snapshotDownload', () => fetchSnapshotHtml(snapshot));
+        const snapshotHtml = await pauseOnRateLimit(control, update, () =>
+          timed(times, 'snapshotDownload', () => fetchSnapshotHtml(snapshot!)),
+        );
         const { metrics, runs } = await timed(times, 'differs', async () => measureL0Diffs(snapshotHtml, liveHtml, config));
         await update({ differMetrics: metrics });
 
@@ -200,7 +205,8 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
     }
   }
 
-  // pausing/stopping takes effect here at the earliest: the L0 page (a few requests) always finishes
+  // the user's pause/stop takes effect here at the earliest: the L0 page (a few requests) always finishes,
+  // unless Wayback rate-limits it (see pauseOnRateLimit)
   await control.waitIfPaused();
   if (control.stopped) return;
 
@@ -239,8 +245,30 @@ async function timed<T>(times: Times, step: Exclude<keyof Times, 'total'>, fn: (
   }
 }
 
-// check (+ diff, if it has a snapshot) one L1 link and save the result; returns true if Wayback rate-limited us
-// (then the caller should stop, like after a rate-limited lookup)
+// run `request` (something that sends Wayback requests). if Wayback rate-limits us (429), pause the whole run instead of
+// failing, and try the same request again once the user resumes, so no progress is lost. resuming is only possible after
+// the block is over (see RunControl.resume); we never retry on our own (see waybackRateLimit.ts).
+// throws the WaybackRateLimitedError only if the run is stopped instead of resumed
+async function pauseOnRateLimit<T>(
+  control: RunControl,
+  update: (changes: Partial<Analysis>) => Promise<void>,
+  request: () => Promise<T>,
+): Promise<T> {
+  while (true) {
+    try {
+      return await request();
+    } catch (err) {
+      if (!(err instanceof WaybackRateLimitedError) || control.stopped) throw err;
+      control.pause(err.blockedUntil);
+      await update({ runState: 'paused', rateLimitedUntil: control.blockedUntil });
+      await control.waitIfPaused();
+      if (control.stopped) throw err;
+    }
+  }
+}
+
+// check (+ diff, if it has a snapshot) one L1 link and save the result. if Wayback rate-limits us, the run pauses and the
+// link is retried on resume (re-fetching the live page too); throws only if stopped while rate-limited
 // NOTE: cache is checked upfront in analyzeLinks, so this only handles uncached links
 async function diffAndSaveUncached(
   link: string,
@@ -249,35 +277,31 @@ async function diffAndSaveUncached(
   update: (changes: Partial<Analysis>) => Promise<void>,
   isCurrent: () => boolean,
   config: AnalysisConfig,
+  control: RunControl,
   start: number,
   sessionId: string,
   parentUrl: string,
-): Promise<boolean> {
-  try {
-    const diff = await diffLink(link, snapshot, (phase) => void update({ linkPhases: { ...analysis.linkPhases, [link]: phase } }), config);
-    if (isCurrent()) {
-      await update({ linkDiffs: { ...analysis.linkDiffs, [link]: diff } });
+): Promise<void> {
+  const diff = await pauseOnRateLimit(control, update, () =>
+    diffLink(link, snapshot, (phase) => void update({ linkPhases: { ...analysis.linkPhases, [link]: phase } }), config),
+  );
+  if (isCurrent()) {
+    await update({ linkDiffs: { ...analysis.linkDiffs, [link]: diff } });
 
-      // Save to crawls store when useFullL1Diffs is enabled (for persistent diff storage with indexes)
-      if (config.useFullL1Diffs && 'metrics' in diff) {
-        const crawlRecord: CrawlRecord = {
-          url: link,
-          status: diff.live.status,
-          session_id: sessionId,
-          parent_crawl_ts: start,
-          crawl_timestamp: Date.now(),
-          change_type: getChangeType(diff),
-          parent_url: parentUrl,
-          diff: diff.metrics as DifferMetrics[],
-        };
-        saveCrawl(crawlRecord).catch(() => {}); // Fire and forget, don't block analysis
-      }
+    // Save to crawls store when useFullL1Diffs is enabled (for persistent diff storage with indexes)
+    if (config.useFullL1Diffs && 'metrics' in diff) {
+      const crawlRecord: CrawlRecord = {
+        url: link,
+        status: diff.live.status,
+        session_id: sessionId,
+        parent_crawl_ts: start,
+        crawl_timestamp: Date.now(),
+        change_type: getChangeType(diff),
+        parent_url: parentUrl,
+        diff: diff.metrics as DifferMetrics[],
+      };
+      saveCrawl(crawlRecord).catch(() => {}); // Fire and forget, don't block analysis
     }
-    return false;
-  } catch (err) {
-    if (!(err instanceof WaybackRateLimitedError)) throw err; // diffLink returns other errors instead of throwing
-    await update({ linkLookupsStopped: err.message });
-    return true;
   }
 }
 
@@ -309,8 +333,6 @@ async function analyzeLinks(
   sessionId: string,
   parentUrl: string,
 ) {
-  let rateLimitHit = false;
-
   // OPTIMIZATION: batch check all caches upfront (when useFullL1Diffs is enabled)
   // This avoids waiting for rate-limit slots for cached links
   const cachedDiffs = config.useFullL1Diffs
@@ -335,44 +357,41 @@ async function analyzeLinks(
   const uncachedLinks = linksToLookUp.filter(link => !cachedDiffs.has(link));
 
   const lookUpLink = async (link: string) => {
-    const startTime = performance.now();
+    let startTime = performance.now();
     let result: LinkLookup;
 
     try {
-      // not awaited: the lookup has to take its rate-limit slot right away, or the loop below would see the
-      // slot still free and start more lookups while this save is in progress
-      void update({ linkPhases: { ...analysis.linkPhases, [link]: 'lookingUp' } });
-      const snapshot = await findSnapshot(link, targetTimestamp);
+      const snapshot = await pauseOnRateLimit(control, update, () => {
+        startTime = performance.now(); // a retry after a rate-limit pause is timed from its own start
+        // not awaited: the lookup has to take its rate-limit slot right away, or the loop below would see the
+        // slot still free and start more lookups while this save is in progress
+        void update({ linkPhases: { ...analysis.linkPhases, [link]: 'lookingUp' } });
+        return findSnapshot(link, targetTimestamp);
+      });
       result = { snapshot, durationMs: performance.now() - startTime };
     } catch (err) {
-      const durationMs = performance.now() - startTime;
-      if (err instanceof WaybackRateLimitedError) {
-        rateLimitHit = true;
-        await update({ linkLookupsStopped: err.message });
-        return;
-      }
-      result = { error: `${err}`, durationMs };
+      if (err instanceof WaybackRateLimitedError) return; // stopped while rate-limited: the link was never checked
+      result = { error: `${err}`, durationMs: performance.now() - startTime };
     }
 
-    if (!isCurrent() || rateLimitHit) return;
+    if (!isCurrent()) return;
     const updatedLookups = { ...analysis.linkLookups, [link]: result };
     const totalDurationMs = Object.values(updatedLookups).reduce((sum, r) => sum + r.durationMs, 0);
     await update({ linkLookups: updatedLookups, totalDurationMs });
+    if (!('snapshot' in result)) return;
 
     // check every looked-up link for link rot (and diff it if it has a snapshot); the snapshot fetch goes
     // through waybackFetch, on the download clock (so it doesn't hold up the remaining lookups)
-    if ('snapshot' in result) {
-      if (await diffAndSaveUncached(link, result.snapshot, analysis, update, isCurrent, config, start, sessionId, parentUrl)) rateLimitHit = true;
-    }
+    await diffAndSaveUncached(link, result.snapshot, analysis, update, isCurrent, config, control, start, sessionId, parentUrl);
   };
 
   // start one lookup per free slot (without waiting for it to finish); stop starting new ones once
-  // this run is outdated, stopped, or a 429 came back. while paused, wait (lookups already sent keep going)
+  // this run is outdated or stopped. while paused (by the user or a 429), wait (lookups already sent keep going)
   const lookupPromises: Promise<void>[] = [];
   for (const link of uncachedLinks) {
     await waitForFreeSlot('lookup');
     await control.waitIfPaused();
-    if (!isCurrent() || control.stopped || rateLimitHit) break;
+    if (!isCurrent() || control.stopped) break;
     lookupPromises.push(lookUpLink(link));
   }
 
