@@ -166,7 +166,7 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
   // snapshot's link; following it to get the HTML is 1 more Wayback request (paced like the lookup)
   if (snapshot) {
     // Check for cached L0 diff first
-    const cachedL0 = await getCachedDiff(livePage.url, DEFAULT_CACHE_MAX_AGE_MS, config.l0Algorithm);
+    const cachedL0 = await getCachedDiff(livePage.url, DEFAULT_CACHE_MAX_AGE_MS, snapshot.timestamp, config.l0Algorithm);
     if (cachedL0) {
       // Use cached diff
       l0CacheHit = true;
@@ -197,6 +197,7 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
           change_type: null, // L0 doesn't have a single change type
           parent_url: null, // L0 has no parent
           diff: metrics,
+          snapshot_target: snapshot.timestamp,
         };
         saveCrawl(l0CrawlRecord).catch(() => {}); // Fire and forget
       } catch (err) {
@@ -273,6 +274,7 @@ async function pauseOnRateLimit<T>(
 async function diffAndSaveUncached(
   link: string,
   snapshot: Snapshot | null,
+  targetTimestamp: string | undefined, // what `snapshot` was looked up with (see analyzeLinks)
   analysis: Analysis,
   update: (changes: Partial<Analysis>) => Promise<void>,
   isCurrent: () => boolean,
@@ -299,6 +301,7 @@ async function diffAndSaveUncached(
         change_type: getChangeType(diff),
         parent_url: parentUrl,
         diff: diff.metrics as DifferMetrics[],
+        snapshot_target: targetTimestamp ?? null,
       };
       saveCrawl(crawlRecord).catch(() => {}); // Fire and forget, don't block analysis
     }
@@ -336,7 +339,7 @@ async function analyzeLinks(
   // OPTIMIZATION: batch check all caches upfront (when useFullL1Diffs is enabled)
   // This avoids waiting for rate-limit slots for cached links
   const cachedDiffs = config.useFullL1Diffs
-    ? await getCachedDiffs(linksToLookUp, DEFAULT_CACHE_MAX_AGE_MS, config.l1Algorithm)
+    ? await getCachedDiffs(linksToLookUp, DEFAULT_CACHE_MAX_AGE_MS, targetTimestamp ?? null, config.l1Algorithm)
     : new Map();
 
   // Process ALL cached links in a single batch update (no sequential awaits)
@@ -382,7 +385,7 @@ async function analyzeLinks(
 
     // check every looked-up link for link rot (and diff it if it has a snapshot); the snapshot fetch goes
     // through waybackFetch, on the download clock (so it doesn't hold up the remaining lookups)
-    await diffAndSaveUncached(link, result.snapshot, analysis, update, isCurrent, config, control, start, sessionId, parentUrl);
+    await diffAndSaveUncached(link, result.snapshot, targetTimestamp, analysis, update, isCurrent, config, control, start, sessionId, parentUrl);
   };
 
   // start one lookup per free slot (without waiting for it to finish); stop starting new ones once
