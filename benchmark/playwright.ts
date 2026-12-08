@@ -6,7 +6,7 @@
 //   --name NAME: Custom name for output files (default: "latest")
 //   --full-l1-diffs: DEPRECATED - use --modes diff instead
 
-import { chromium, type BrowserContext } from 'playwright';
+import { chromium, type BrowserContext, type Worker } from 'playwright';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -123,6 +123,33 @@ async function setupBrowser() {
   return context;
 }
 
+// the tab's results so far, from the extension's IndexedDB (where the background saves them; see saveAnalysis in
+// lib/storage/storage.ts), or undefined if there are none yet. read with the plain IndexedDB API, since this runs inside
+// the service worker, where our own modules can't be imported
+function readAnalysis(serviceWorker: Worker, tabId: number): Promise<any> {
+  return serviceWorker.evaluate(
+    (id) =>
+      new Promise<any>((resolve, reject) => {
+        const open = indexedDB.open('refdelta');
+        // the extension hasn't created the database yet: don't create an empty one in its place
+        let missing = false;
+        open.onupgradeneeded = () => {
+          missing = true;
+          open.transaction!.abort();
+        };
+        open.onerror = () => (missing ? resolve(undefined) : reject(open.error));
+        open.onsuccess = () => {
+          const db = open.result;
+          const get = db.transaction('analyses').objectStore('analyses').get(id);
+          get.onsuccess = () => resolve(get.result?.analysis);
+          get.onerror = () => reject(get.error);
+          db.close(); // closes once the read is done
+        };
+      }),
+    tabId,
+  );
+}
+
 async function analyzeUrl(
   context: BrowserContext,
   testCase: TestCase,
@@ -203,7 +230,6 @@ async function analyzeUrl(
 
     // Poll for analysis completion
     console.log(`  [6/6] Polling for analysis results...`);
-    const analysisKey = `analysis:${tabId}`;
     let analysis: any = null;
     let attempts = 0;
     // every L1 link is looked up (no cap), at 2.5 s per lookup (24/min; LOOKUP_INTERVAL_MS in lib/waybackRateLimit.ts),
@@ -216,11 +242,7 @@ async function analyzeUrl(
       await new Promise((resolve) => setTimeout(resolve, 1000));
       attempts++;
 
-      analysis = await serviceWorker.evaluate((key) => {
-        return new Promise((resolve) => {
-          chrome.storage.session.get(key, (result) => resolve(result[key]));
-        });
-      }, analysisKey);
+      analysis = await readAnalysis(serviceWorker, tabId);
 
       if (!analysis) {
         if (attempts === 1 || attempts % 5 === 0) {
