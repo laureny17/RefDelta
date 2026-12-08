@@ -10,6 +10,7 @@ Run automated testing on URLs specified in playwright.ts.
 
 ## Usage
 - Runs every algorithm by default (the ones in `lib/metrics.ts`), or pick some with --algorithms (comma-separated). Running more doesn't send more Wayback requests: each page is downloaded once and every algorithm runs on it
+- Runs both similarity only and full diffs on each link (L1) by default, or pick one with --modes (`similarity` or `diff`). Running both doesn't send more Wayback requests either
 - Specify output path identifier with --name
 
 ```
@@ -24,4 +25,7 @@ npm run benchmark:playwright -- --algorithms myers-word,shingling-4 --name word-
 
 # Run ALL (default)
 npm run benchmark:playwright -- --name all-algorithms
+
+# Run ONLY similarity on links
+npm run benchmark:playwright -- --modes similarity --name similarity-only
 ```

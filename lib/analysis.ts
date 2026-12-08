@@ -4,6 +4,9 @@ import type { DifferMetrics } from './metrics';
 import type { PageContent } from './parse/extract';
 import type { Snapshot } from './wayback';
 
+// what to run on an L1 link: just the similarity, or a full diff (+ similarity)
+export type L1Mode = 'similarity' | 'diff';
+
 // configuration for analysis behavior
 export interface AnalysisConfig {
   skipL1Similarity?: boolean; // If true, only parse L1 links without computing similarity (for benchmarking parse overhead)
@@ -11,6 +14,9 @@ export interface AnalysisConfig {
   // BENCHMARK ONLY: run every strategy whose L0 differ is in this list, overriding l0Algorithm/l1Algorithm
   // (e.g. ['myers-word', 'myers-block'] to compare both in one run)
   algorithms?: string[];
+  // BENCHMARK ONLY: run each of these on every L1 link, on the same downloaded pages, overriding useFullL1Diffs.
+  // results are labeled with their mode, and not cached
+  modes?: L1Mode[];
   l0Algorithm: string; // the differ to run on L0 (picked in the popup)
   l1Algorithm: string; // the differ to run on each L1 link (picked in the popup)
 }

@@ -9,7 +9,7 @@
 import { measureL1Similarities, measureL1Diffs, type SimilarityMetrics, type DifferMetrics } from './metrics';
 import { fetchSnapshotHtml, type Snapshot } from './wayback';
 import { WaybackRateLimitedError } from './waybackRateLimit';
-import type { AnalysisConfig } from './analysis';
+import type { AnalysisConfig, L1Mode } from './analysis';
 
 // give up on a live page after this long (same as Wayback requests)
 const LIVE_TIMEOUT_MS = 30 * 1000;
@@ -30,8 +30,9 @@ export interface LinkDiffTimings {
 }
 
 export type LinkDiff =
-  // both versions fetched + compared: each L1 differ's metrics (similarity-only or full diff based on config)
-  | { live: LiveFetch; metrics: SimilarityMetrics[] | DifferMetrics[]; durationMs: number; timings: LinkDiffTimings }
+  // both versions fetched + compared: each L1 differ's metrics (similarity-only or full diff based on config).
+  // `mode` is only set in benchmark runs, which can have both for each differ (see AnalysisConfig.modes)
+  | { live: LiveFetch; metrics: ((SimilarityMetrics | DifferMetrics) & { mode?: L1Mode })[]; durationMs: number; timings: LinkDiffTimings }
   // link rot: the live page is gone or the site can't be reached, so it isn't diffed
   | { live?: LiveFetch; rot: string; durationMs: number; timings: LinkDiffTimings } // no `live` if the site couldn't be reached at all
   // live page is fine but not diffed (e.g. no snapshot, not an HTML page, blocked)
@@ -123,9 +124,10 @@ export async function diffLink(
 
   // Use full diffs or similarity-only based on config
   const diffStart = performance.now();
-  const metrics = config.useFullL1Diffs
-    ? measureL1Diffs(snapshotHtml, liveHtml, config)
-    : measureL1Similarities(snapshotHtml, liveHtml, config);
+  const measure = (mode: L1Mode) => (mode === 'diff' ? measureL1Diffs : measureL1Similarities)(snapshotHtml, liveHtml, config);
+  const metrics = config.modes?.length
+    ? config.modes.flatMap((mode) => measure(mode).map((m) => ({ ...m, mode })))
+    : measure(config.useFullL1Diffs ? 'diff' : 'similarity');
   timings.diffMs = performance.now() - diffStart;
   timings.totalMs = durationMs();
 
