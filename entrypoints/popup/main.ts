@@ -46,10 +46,10 @@ app.innerHTML = `
     <div class="toggle-row">
       <label class="toggle-label" for="full-diffs">
         <input id="full-diffs" type="checkbox">
-        <span>Store full L1 diffs</span>
+        <span>Cache link diff results</span>
       </label>
       <button class="help" type="button" aria-label="What does this do?" aria-describedby="full-diffs-help">?</button>
-      <span id="full-diffs-help" class="help-text" role="tooltip">Runs a full diff on each linked page and saves its score for 24 hours. Checking the same links again is then much faster, as long as the page's snapshot and the link algorithm are the same.</span>
+      <span id="full-diffs-help" class="help-text" role="tooltip">Saves each linked page's score, so checking the same links again within 24 hours is much faster. Saved scores are only used if this is on and the page's snapshot and link algorithm are the same.</span>
     </div>
   </div>
   <details class="algorithm-about">
