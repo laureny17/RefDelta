@@ -1,7 +1,7 @@
 // Playwright-based end-to-end benchmark
 // Runs the actual extension in a real browser and collects metrics
 // Run with: npm run benchmark:playwright [OPTIONS]
-//   --algorithms ALGO1,ALGO2: Comma-separated list of algorithms (default: myers-word,myers-block)
+//   --algorithms ALGO1,ALGO2: Comma-separated list of algorithms (default: all of them)
 //   --modes MODE1,MODE2: Comma-separated list of modes: similarity,diff (default: both)
 //   --name NAME: Custom name for output files (default: "latest")
 //   --full-l1-diffs: DEPRECATED - use --modes diff instead
@@ -10,6 +10,7 @@ import { chromium, type BrowserContext, type Worker } from 'playwright';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { L0_ALGORITHMS } from '../lib/metrics';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OUTPUT_DIR = path.join(__dirname, 'output');
@@ -153,7 +154,7 @@ function readAnalysis(serviceWorker: Worker, tabId: number): Promise<any> {
 async function analyzeUrl(
   context: BrowserContext,
   testCase: TestCase,
-  algorithms?: string[],
+  algorithms: string[],
   modes?: ('similarity' | 'diff')[]
 ): Promise<BenchmarkResult> {
   const result: BenchmarkResult = {
@@ -462,11 +463,11 @@ async function analyzeUrl(
 
 async function runPlaywrightBenchmark(
   outputName: string = 'latest',
-  algorithms?: string[],
+  algorithms: string[] = L0_ALGORITHMS,
   modes?: ('similarity' | 'diff')[]
 ) {
   console.log('=== Playwright End-to-End Benchmark ===\n');
-  console.log(`Algorithms: ${algorithms ? algorithms.join(', ') : 'all (myers-word, myers-block)'}`);
+  console.log(`Algorithms: ${algorithms.join(', ')}`);
   console.log(`Modes: ${modes ? modes.join(', ') : 'both (similarity, diff)'}`);
   console.log(`Output name: ${outputName}\n`);
 
@@ -612,7 +613,7 @@ const outputName = nameIndex !== -1 && process.argv[nameIndex + 1]
 const algorithmsIndex = process.argv.indexOf('--algorithms');
 const algorithms = algorithmsIndex !== -1 && process.argv[algorithmsIndex + 1]
   ? process.argv[algorithmsIndex + 1].split(',')
-  : undefined; // undefined = run all algorithms (myers-word, myers-block)
+  : L0_ALGORITHMS; // listed explicitly: without a list, the extension only runs the popup's selected algorithm
 
 const modesIndex = process.argv.indexOf('--modes');
 let modes: ('similarity' | 'diff')[] | undefined;
