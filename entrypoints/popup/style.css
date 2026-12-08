@@ -52,12 +52,18 @@ h1 {
 }
 
 /* Full diffs toggle checkbox */
-.toggle-label {
+.toggle-row {
   grid-column: 1 / -1;
+  position: relative; /* .help-text is placed under the row */
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.25rem;
+}
+.toggle-label {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  margin-top: 0.25rem;
   cursor: pointer;
   font-size: 0.9em;
   opacity: 0.9;
@@ -70,6 +76,36 @@ h1 {
 }
 .toggle-label:hover {
   opacity: 1;
+}
+
+/* "?" next to a setting: its explanation shows while hovered or focused (clicking focuses it) */
+.toggle-row .help {
+  width: 1.5em;
+  height: 1.5em;
+  padding: 0;
+  border: 1px solid rgba(128, 128, 128, 0.6);
+  border-radius: 50%;
+  font-size: 0.75em;
+  line-height: 1;
+  cursor: help;
+}
+.help-text {
+  display: none;
+  position: absolute;
+  top: calc(100% + 0.3rem);
+  left: 0;
+  right: 0;
+  z-index: 1;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  border-radius: 6px;
+  font-size: 0.85em;
+  background: Canvas; /* opaque, follows light / dark mode */
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.help:hover + .help-text,
+.help:focus + .help-text {
+  display: block;
 }
 
 /* "About the algorithms": collapsed by default, under the algorithm selects */

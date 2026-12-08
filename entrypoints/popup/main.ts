@@ -1,5 +1,5 @@
 import './style.css';
-import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, LINK_COUNTS_PORT, type RunSettings, type Analysis, type AnalysisScope, type LinkCounts, type RunState } from '@/lib/analysis';
+import { ANALYSIS_SCOPES, analysisKey, LINK_COUNTS_PORT, type RunSettings, type Analysis, type AnalysisScope, type LinkCounts, type RunState } from '@/lib/analysis';
 import { SHOW_DEV_METRICS } from '@/lib/devFlags';
 import { ALGORITHM_ABOUT, DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS } from '@/lib/metrics';
 import type { LinkDiff } from '@/lib/linkDiff';
@@ -43,10 +43,14 @@ app.innerHTML = `
     <select id="l0-algorithm">${options(L0_ALGORITHMS)}</select>
     <label for="l1-algorithm">Link algorithm</label>
     <select id="l1-algorithm">${options(L1_ALGORITHMS)}</select>
-    <label class="toggle-label" for="full-diffs">
-      <input id="full-diffs" type="checkbox" title="Store full diffs for L1 links (uses more storage but enables diff history)">
-      <span>Store full L1 diffs</span>
-    </label>
+    <div class="toggle-row">
+      <label class="toggle-label" for="full-diffs">
+        <input id="full-diffs" type="checkbox">
+        <span>Store full L1 diffs</span>
+      </label>
+      <button class="help" type="button" aria-label="What does this do?" aria-describedby="full-diffs-help">?</button>
+      <span id="full-diffs-help" class="help-text" role="tooltip">Runs a full diff on each linked page and saves its score for 24 hours. Checking the same links again is then much faster, as long as the page's snapshot and the link algorithm are the same.</span>
+    </div>
   </div>
   <details class="algorithm-about">
     <summary>About the algorithms</summary>
@@ -120,15 +124,15 @@ const SCOPE_KEY = 'popupScope'; // storage.local: a popup convenience only, not 
 const savedScope = (await browser.storage.local.get(SCOPE_KEY))[SCOPE_KEY] as AnalysisScope | undefined;
 setScope(savedScope && ANALYSIS_SCOPES.includes(savedScope) ? savedScope : 'visible');
 
-// Load saved full diffs preference (stored in session storage with the config)
-const savedConfig = (await browser.storage.session.get(CONFIG_KEY))[CONFIG_KEY] as { useFullL1Diffs?: boolean } | undefined;
-fullDiffsCheckbox.checked = savedConfig?.useFullL1Diffs ?? false;
+// Load saved full diffs preference (kept until the browser closes)
+const FULL_DIFFS_KEY = 'popupFullL1Diffs'; // storage.session: only remembers the checkbox; its value is sent with each run
+fullDiffsCheckbox.checked = (await browser.storage.session.get(FULL_DIFFS_KEY))[FULL_DIFFS_KEY] === true;
 
 // Save full diffs preference when toggled
-fullDiffsCheckbox.addEventListener('change', async () => {
-  const currentConfig = (await browser.storage.session.get(CONFIG_KEY))[CONFIG_KEY] ?? {};
-  await browser.storage.session.set({ [CONFIG_KEY]: { ...currentConfig, useFullL1Diffs: fullDiffsCheckbox.checked } });
+fullDiffsCheckbox.addEventListener('change', () => {
+  browser.storage.session.set({ [FULL_DIFFS_KEY]: fullDiffsCheckbox.checked });
 });
+
 const scopeWarning = document.querySelector<HTMLParagraphElement>('#scope-warning')!;
 let linkCounts: LinkCounts | undefined; // filled in once the page answers (below)
 const LONG_RUN_MS = 2 * 60 * 1000; // warn before a full-page run longer than this
@@ -192,7 +196,12 @@ function setScope(scope: AnalysisScope) {
 }
 
 startButton.addEventListener('click', async () => {
-  const settings: RunSettings = { date: dateInput.value || undefined, l0Algorithm: l0Select.value, l1Algorithm: l1Select.value };
+  const settings: RunSettings = {
+    date: dateInput.value || undefined,
+    l0Algorithm: l0Select.value,
+    l1Algorithm: l1Select.value,
+    useFullL1Diffs: fullDiffsCheckbox.checked,
+  };
   if (selectedScope() === 'select') {
     // picking happens on the page, which the popup would cover (and clicking the page closes it anyway): hand the
     // settings to the page's picker and close. the run starts once the selection is confirmed there

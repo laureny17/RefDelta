@@ -30,7 +30,7 @@ export default defineBackground(() => {
       const l0Algorithm = L0_ALGORITHMS.includes(msg.l0Algorithm) ? msg.l0Algorithm : DEFAULT_L0_ALGORITHM;
       const l1Algorithm = L1_ALGORITHMS.includes(msg.l1Algorithm) ? msg.l1Algorithm : DEFAULT_L1_ALGORITHM;
       const scope: AnalysisScope = ANALYSIS_SCOPES.includes(msg.scope) ? msg.scope : 'full';
-      analyzeTab(tabId, date, scope, { l0Algorithm, l1Algorithm });
+      analyzeTab(tabId, date, scope, { l0Algorithm, l1Algorithm, useFullL1Diffs: msg.useFullL1Diffs === true });
     } else if (msg.type === 'pause-tab' || msg.type === 'resume-tab' || msg.type === 'stop-tab') {
       controlTab(msg.tabId, msg.type);
     }
@@ -87,7 +87,7 @@ async function controlTab(tabId: number, action: 'pause-tab' | 'resume-tab' | 's
 // analyze a single tab, saving results to storage.session as they become available
 // TEMPORARY: using storage.session for now;
 // TODO: replace/complement with IndexedDB
-async function analyzeTab(tabId: number, requestedDate: string | undefined, selectedScope: AnalysisScope, selected: Pick<AnalysisConfig, 'l0Algorithm' | 'l1Algorithm'>) {
+async function analyzeTab(tabId: number, requestedDate: string | undefined, selectedScope: AnalysisScope, selected: Pick<AnalysisConfig, 'l0Algorithm' | 'l1Algorithm' | 'useFullL1Diffs'>) {
   const key = analysisKey(tabId);
   const runId = ++nextRunId;
   currentRun.get(tabId)?.control.stop(); // a previous run on this tab (e.g. paused) stops starting new work

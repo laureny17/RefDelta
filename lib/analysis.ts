@@ -88,6 +88,7 @@ export interface RunSettings {
   date?: string; // YYYY-MM-DD
   l0Algorithm: string;
   l1Algorithm: string;
+  useFullL1Diffs: boolean; // the "Store full L1 diffs" checkbox (see AnalysisConfig)
 }
 
 // sent from the background to the tab's content script on every save, so the overlay (L1 link badges) can update
@@ -113,5 +114,6 @@ export function analysisKey(tabId: number): string {
   return `analysis:${tabId}`;
 }
 
-// Config key for storing analysis configuration
+// BENCHMARK ONLY: where benchmark/playwright.ts puts its AnalysisConfig settings (storage.session). a run counts as a
+// benchmark run (always full page) if anything is saved here, so the popup's own settings go in RunSettings instead
 export const CONFIG_KEY = 'analysisConfig';
