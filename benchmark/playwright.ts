@@ -1,20 +1,24 @@
 // Playwright-based end-to-end benchmark
 // Runs the actual extension in a real browser and collects metrics
 // Run with: npm run benchmark:playwright [OPTIONS]
-//   --algorithms ALGO1,ALGO2: Comma-separated list of algorithms (default: myers-word,myers-block)
-//   --modes MODE1,MODE2: Comma-separated list of modes: similarity,diff (default: both)
+//   --algorithms ALGO1,ALGO2: Comma-separated list of algorithms (default: all of them)
+//   --modes MODE1,MODE2: what to run on each L1 link: similarity,diff (default: both)
 //   --name NAME: Custom name for output files (default: "latest")
 //   --full-l1-diffs: DEPRECATED - use --modes diff instead
 
-import { chromium, type BrowserContext } from 'playwright';
+import { chromium, type BrowserContext, type Worker } from 'playwright';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import type { L1Mode } from '../lib/analysis';
+import { L0_ALGORITHMS } from '../lib/metrics';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OUTPUT_DIR = path.join(__dirname, 'output');
 
 const EXTENSION_PATH = path.join(__dirname, '../.output/chrome-mv3');
+
+const L1_MODES: L1Mode[] = ['similarity', 'diff'];
 
 interface TestCase {
   id: string;
@@ -85,12 +89,12 @@ interface BenchmarkResult {
         metrics?: Array<
           | {
               algorithm: string;
-              mode: 'similarity' | 'diff';
+              mode: L1Mode;
               label: string;
               similarity: number;
               timings: {
                 parseMs: number;
-                similarityMs?: number; // only in similarity mode
+                similarityMs?: number;
                 diffMs?: number; // only in diff mode
               };
               sizeBytes?: number; // only in diff mode
@@ -123,11 +127,38 @@ async function setupBrowser() {
   return context;
 }
 
+// the tab's results so far, from the extension's IndexedDB (where the background saves them; see saveAnalysis in
+// lib/storage/storage.ts), or undefined if there are none yet. read with the plain IndexedDB API, since this runs inside
+// the service worker, where our own modules can't be imported
+function readAnalysis(serviceWorker: Worker, tabId: number): Promise<any> {
+  return serviceWorker.evaluate(
+    (id) =>
+      new Promise<any>((resolve, reject) => {
+        const open = indexedDB.open('refdelta');
+        // the extension hasn't created the database yet: don't create an empty one in its place
+        let missing = false;
+        open.onupgradeneeded = () => {
+          missing = true;
+          open.transaction!.abort();
+        };
+        open.onerror = () => (missing ? resolve(undefined) : reject(open.error));
+        open.onsuccess = () => {
+          const db = open.result;
+          const get = db.transaction('analyses').objectStore('analyses').get(id);
+          get.onsuccess = () => resolve(get.result?.analysis);
+          get.onerror = () => reject(get.error);
+          db.close(); // closes once the read is done
+        };
+      }),
+    tabId,
+  );
+}
+
 async function analyzeUrl(
   context: BrowserContext,
   testCase: TestCase,
-  algorithms?: string[],
-  modes?: ('similarity' | 'diff')[]
+  algorithms: string[],
+  modes: L1Mode[]
 ): Promise<BenchmarkResult> {
   const result: BenchmarkResult = {
     id: testCase.id,
@@ -185,7 +216,7 @@ async function analyzeUrl(
     // Set analysis config in storage before triggering analysis
     await serviceWorker.evaluate((config) => {
       chrome.storage.session.set({ analysisConfig: config });
-    }, { algorithms, modes });
+    }, { algorithms, modes }); // see AnalysisConfig in lib/analysis.ts
 
     if (!triggered) {
       const extensionId = await serviceWorker.evaluate(() => chrome.runtime.id);
@@ -203,7 +234,6 @@ async function analyzeUrl(
 
     // Poll for analysis completion
     console.log(`  [6/6] Polling for analysis results...`);
-    const analysisKey = `analysis:${tabId}`;
     let analysis: any = null;
     let attempts = 0;
     // every L1 link is looked up (no cap), at 2.5 s per lookup (24/min; LOOKUP_INTERVAL_MS in lib/waybackRateLimit.ts),
@@ -216,11 +246,7 @@ async function analyzeUrl(
       await new Promise((resolve) => setTimeout(resolve, 1000));
       attempts++;
 
-      analysis = await serviceWorker.evaluate((key) => {
-        return new Promise((resolve) => {
-          chrome.storage.session.get(key, (result) => resolve(result[key]));
-        });
-      }, analysisKey);
+      analysis = await readAnalysis(serviceWorker, tabId);
 
       if (!analysis) {
         if (attempts === 1 || attempts % 5 === 0) {
@@ -440,12 +466,12 @@ async function analyzeUrl(
 
 async function runPlaywrightBenchmark(
   outputName: string = 'latest',
-  algorithms?: string[],
-  modes?: ('similarity' | 'diff')[]
+  algorithms: string[] = L0_ALGORITHMS,
+  modes: L1Mode[] = L1_MODES
 ) {
   console.log('=== Playwright End-to-End Benchmark ===\n');
-  console.log(`Algorithms: ${algorithms ? algorithms.join(', ') : 'all (myers-word, myers-block)'}`);
-  console.log(`Modes: ${modes ? modes.join(', ') : 'both (similarity, diff)'}`);
+  console.log(`Algorithms: ${algorithms.join(', ')}`);
+  console.log(`Modes: ${modes.join(', ')}`);
   console.log(`Output name: ${outputName}\n`);
 
   // Check if extension is built
@@ -590,16 +616,19 @@ const outputName = nameIndex !== -1 && process.argv[nameIndex + 1]
 const algorithmsIndex = process.argv.indexOf('--algorithms');
 const algorithms = algorithmsIndex !== -1 && process.argv[algorithmsIndex + 1]
   ? process.argv[algorithmsIndex + 1].split(',')
-  : undefined; // undefined = run all algorithms (myers-word, myers-block)
+  : L0_ALGORITHMS; // listed explicitly: without a list, the extension only runs the popup's selected algorithm
 
 const modesIndex = process.argv.indexOf('--modes');
-let modes: ('similarity' | 'diff')[] | undefined;
-if (modesIndex !== -1 && process.argv[modesIndex + 1]) {
-  modes = process.argv[modesIndex + 1].split(',') as ('similarity' | 'diff')[];
-} else if (process.argv.includes('--full-l1-diffs')) {
-  modes = ['diff']; // backwards compatibility
-} else {
-  modes = undefined; // undefined = run both modes
+const modes = (
+  modesIndex !== -1
+    ? (process.argv[modesIndex + 1] ?? '').split(',')
+    : process.argv.includes('--full-l1-diffs')
+      ? ['diff'] // backwards compatibility
+      : L1_MODES
+) as L1Mode[];
+if (!modes.every((mode) => L1_MODES.includes(mode))) {
+  console.error(`--modes must be similarity, diff, or similarity,diff (got: ${modes.join(',') || 'nothing'})`);
+  process.exit(1);
 }
 
 runPlaywrightBenchmark(outputName, algorithms, modes).catch(console.error);
