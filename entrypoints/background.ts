@@ -30,7 +30,9 @@ export default defineBackground(() => {
       const l0Algorithm = L0_ALGORITHMS.includes(msg.l0Algorithm) ? msg.l0Algorithm : DEFAULT_L0_ALGORITHM;
       const l1Algorithm = L1_ALGORITHMS.includes(msg.l1Algorithm) ? msg.l1Algorithm : DEFAULT_L1_ALGORITHM;
       const scope: AnalysisScope = ANALYSIS_SCOPES.includes(msg.scope) ? msg.scope : 'full';
-      analyzeTab(tabId, date, scope, { l0Algorithm, l1Algorithm });
+      // link results are only cached when full L1 diffs are on (see analyzeLinks), so the popup's cache checkbox turns those on
+      const useFullL1Diffs = msg.cacheLinkResults === true;
+      analyzeTab(tabId, date, scope, { l0Algorithm, l1Algorithm, useFullL1Diffs });
     } else if (msg.type === 'pause-tab' || msg.type === 'resume-tab' || msg.type === 'stop-tab') {
       controlTab(msg.tabId, msg.type);
     }
@@ -87,7 +89,7 @@ async function controlTab(tabId: number, action: 'pause-tab' | 'resume-tab' | 's
 // analyze a single tab, saving results to storage.session as they become available
 // TEMPORARY: using storage.session for now;
 // TODO: replace/complement with IndexedDB
-async function analyzeTab(tabId: number, requestedDate: string | undefined, selectedScope: AnalysisScope, selected: Pick<AnalysisConfig, 'l0Algorithm' | 'l1Algorithm'>) {
+async function analyzeTab(tabId: number, requestedDate: string | undefined, selectedScope: AnalysisScope, selected: Pick<AnalysisConfig, 'l0Algorithm' | 'l1Algorithm' | 'useFullL1Diffs'>) {
   const key = analysisKey(tabId);
   const runId = ++nextRunId;
   currentRun.get(tabId)?.control.stop(); // a previous run on this tab (e.g. paused) stops starting new work
@@ -165,13 +167,19 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
   // diff the snapshot against the live page with every differ. the CDX lookup above only gives us the
   // snapshot's link; following it to get the HTML is 1 more Wayback request (paced like the lookup)
   if (snapshot) {
-    // Check for cached L0 diff first
-    const cachedL0 = await getCachedDiff(livePage.url, DEFAULT_CACHE_MAX_AGE_MS, config.l0Algorithm);
-    if (cachedL0) {
+    // highlight the L0 page's changes on it
+    const showChanges = (message: L0ChangesMessage) => {
+      if (isCurrent()) browser.tabs.sendMessage(tabId, message).catch(() => {}); // see save()
+    };
+
+    // Check for cached L0 diff first. one without the changes to highlight can't be used (e.g. saved when this page was
+    // an L1 link, or before they were saved)
+    const cachedL0 = await getCachedDiff(livePage.url, DEFAULT_CACHE_MAX_AGE_MS, snapshot.timestamp, config.l0Algorithm);
+    if (cachedL0?.l0Changes) {
       // Use cached diff
       l0CacheHit = true;
       await update({ differMetrics: cachedL0.diff });
-      // TODO: could also cache/restore L0 changes for highlighting, but would need to store `runs` too
+      showChanges(cachedL0.l0Changes);
     } else {
       try {
         const snapshotHtml = await pauseOnRateLimit(control, update, () =>
@@ -182,10 +190,8 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
 
         // the selected L0 differ's diff, for highlighting the changes on the page (a benchmark config can run several)
         const algorithm = runs[config.l0Algorithm] ? config.l0Algorithm : Object.keys(runs)[0];
-        if (algorithm && isCurrent()) {
-          const message: L0ChangesMessage = { type: 'l0-changes', algorithm, runs: runs[algorithm]! };
-          browser.tabs.sendMessage(tabId, message).catch(() => {}); // see save()
-        }
+        const l0Changes: L0ChangesMessage | undefined = algorithm ? { type: 'l0-changes', algorithm, runs: runs[algorithm]! } : undefined;
+        if (l0Changes) showChanges(l0Changes);
 
         // Save L0 diff to IndexedDB for future cache hits
         const l0CrawlRecord: CrawlRecord = {
@@ -197,6 +203,8 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
           change_type: null, // L0 doesn't have a single change type
           parent_url: null, // L0 has no parent
           diff: metrics,
+          snapshot_target: snapshot.timestamp,
+          l0_changes: l0Changes,
         };
         saveCrawl(l0CrawlRecord).catch(() => {}); // Fire and forget
       } catch (err) {
@@ -273,6 +281,7 @@ async function pauseOnRateLimit<T>(
 async function diffAndSaveUncached(
   link: string,
   snapshot: Snapshot | null,
+  targetTimestamp: string | undefined, // what `snapshot` was looked up with (see analyzeLinks)
   analysis: Analysis,
   update: (changes: Partial<Analysis>) => Promise<void>,
   isCurrent: () => boolean,
@@ -299,6 +308,7 @@ async function diffAndSaveUncached(
         change_type: getChangeType(diff),
         parent_url: parentUrl,
         diff: diff.metrics as DifferMetrics[],
+        snapshot_target: targetTimestamp ?? null,
       };
       saveCrawl(crawlRecord).catch(() => {}); // Fire and forget, don't block analysis
     }
@@ -336,7 +346,7 @@ async function analyzeLinks(
   // OPTIMIZATION: batch check all caches upfront (when useFullL1Diffs is enabled)
   // This avoids waiting for rate-limit slots for cached links
   const cachedDiffs = config.useFullL1Diffs
-    ? await getCachedDiffs(linksToLookUp, DEFAULT_CACHE_MAX_AGE_MS, config.l1Algorithm)
+    ? await getCachedDiffs(linksToLookUp, DEFAULT_CACHE_MAX_AGE_MS, targetTimestamp ?? null, config.l1Algorithm)
     : new Map();
 
   // Process ALL cached links in a single batch update (no sequential awaits)
@@ -382,7 +392,7 @@ async function analyzeLinks(
 
     // check every looked-up link for link rot (and diff it if it has a snapshot); the snapshot fetch goes
     // through waybackFetch, on the download clock (so it doesn't hold up the remaining lookups)
-    await diffAndSaveUncached(link, result.snapshot, analysis, update, isCurrent, config, control, start, sessionId, parentUrl);
+    await diffAndSaveUncached(link, result.snapshot, targetTimestamp, analysis, update, isCurrent, config, control, start, sessionId, parentUrl);
   };
 
   // start one lookup per free slot (without waiting for it to finish); stop starting new ones once

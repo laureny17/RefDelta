@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import type { L0ChangesMessage } from "../analysis";
 import type { ChangeLabel } from "../classify/classify-interface";
 import type { DifferMetrics } from "../metrics";
 
@@ -36,6 +37,12 @@ export interface CrawlRecord {
   change_type: ChangeType | null; // null = no verdict (e.g. no snapshot, not HTML, blocked, failed)
   parent_url: string | null;    // null for the L0 page
   diff: DifferMetrics[] | null; // full diff metrics when useFullL1Diffs is enabled; null otherwise
+  // which snapshot `diff` compares against: the one closest to this Wayback timestamp (YYYYMMDDhhmmss), or null = the latest.
+  // always the L0 snapshot's timestamp, for the L0 page and its L1 links alike (null only if the L0 page has no snapshot).
+  // missing in records saved before this field was added, so those are never reused
+  snapshot_target?: string | null;
+  // L0 page only: the diff shown on the page, so a cached run can highlight the changes too. it's the page's whole text
+  l0_changes?: L0ChangesMessage;
 }
 
 interface AnalysisRecord {
@@ -221,17 +228,19 @@ export interface CachedDiff {
   diff: DifferMetrics[];
   crawlTimestamp: number;
   sessionId: string;
+  l0Changes?: L0ChangesMessage; // see CrawlRecord.l0_changes
 }
 
-// Get a cached diff for a URL if one exists and is recent enough
-// Returns null if no valid cache exists
+// Get a cached diff for a URL if its latest one is recent enough and compares against the same snapshot
+// (see CrawlRecord.snapshot_target). Returns null if no valid cache exists
 export async function getCachedDiff(
   url: string,
   maxAgeMs: number,
+  snapshotTarget: string | null,
   requiredAlgorithm?: string
 ): Promise<CachedDiff | null> {
   const record = await getLatest(url);
-  if (!record?.diff) return null;
+  if (!record?.diff || record.snapshot_target !== snapshotTarget) return null;
 
   // Check age
   const age = Date.now() - record.crawl_timestamp;
@@ -247,6 +256,7 @@ export async function getCachedDiff(
     diff: record.diff,
     crawlTimestamp: record.crawl_timestamp,
     sessionId: record.session_id,
+    l0Changes: record.l0_changes,
   };
 }
 
@@ -255,6 +265,7 @@ export async function getCachedDiff(
 export async function getCachedDiffs(
   urls: string[],
   maxAgeMs: number,
+  snapshotTarget: string | null,
   requiredAlgorithm?: string
 ): Promise<Map<string, CachedDiff>> {
   const results = new Map<string, CachedDiff>();
@@ -272,7 +283,7 @@ export async function getCachedDiffs(
     const cursor = await index.openCursor(range, "prev");
     const record = cursor?.value;
 
-    if (!record?.diff) return;
+    if (!record?.diff || record.snapshot_target !== snapshotTarget) return;
 
     if (requiredAlgorithm) {
       const hasAlgorithm = record.diff.some(m => m.algorithm === requiredAlgorithm);

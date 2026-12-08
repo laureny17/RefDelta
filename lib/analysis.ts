@@ -88,6 +88,7 @@ export interface RunSettings {
   date?: string; // YYYY-MM-DD
   l0Algorithm: string;
   l1Algorithm: string;
+  cacheLinkResults: boolean; // the "Cache link diff results" checkbox; turns on AnalysisConfig.useFullL1Diffs
 }
 
 // sent from the background to the tab's content script on every save, so the overlay (L1 link badges) can update
@@ -99,7 +100,8 @@ export interface AnalysisUpdateMessage {
 
 // sent from the background to the tab's content script once the L0 page is diffed: the selected L0 differ's whole
 // diff, for highlighting the page's changes on it (see entrypoints/content/changes.ts). sent once, not saved with the
-// Analysis, since it's the page's whole text
+// Analysis (which is re-saved on every update), since it's the page's whole text; it's saved with the cached L0 diff
+// instead (CrawlRecord.l0_changes in lib/storage/storage.ts)
 export interface L0ChangesMessage {
   type: 'l0-changes';
   algorithm: string;
@@ -112,5 +114,6 @@ export function analysisKey(tabId: number): string {
   return `analysis:${tabId}`;
 }
 
-// Config key for storing analysis configuration
+// BENCHMARK ONLY: where benchmark/playwright.ts puts its AnalysisConfig settings (storage.session). a run counts as a
+// benchmark run (always full page) if anything is saved here, so the popup's own settings go in RunSettings instead
 export const CONFIG_KEY = 'analysisConfig';
