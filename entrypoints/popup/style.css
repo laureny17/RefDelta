@@ -51,7 +51,7 @@ h1 {
   font: inherit;
 }
 
-/* Full diffs toggle checkbox */
+/* link cache checkbox */
 .toggle-row {
   grid-column: 1 / -1;
   position: relative; /* .help-text is placed under the row */

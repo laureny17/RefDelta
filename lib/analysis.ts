@@ -88,7 +88,7 @@ export interface RunSettings {
   date?: string; // YYYY-MM-DD
   l0Algorithm: string;
   l1Algorithm: string;
-  useFullL1Diffs: boolean; // the "Cache link diff results" checkbox (see AnalysisConfig)
+  cacheLinkResults: boolean; // the "Cache link diff results" checkbox; turns on AnalysisConfig.useFullL1Diffs
 }
 
 // sent from the background to the tab's content script on every save, so the overlay (L1 link badges) can update

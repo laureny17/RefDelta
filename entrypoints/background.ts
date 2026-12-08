@@ -30,7 +30,9 @@ export default defineBackground(() => {
       const l0Algorithm = L0_ALGORITHMS.includes(msg.l0Algorithm) ? msg.l0Algorithm : DEFAULT_L0_ALGORITHM;
       const l1Algorithm = L1_ALGORITHMS.includes(msg.l1Algorithm) ? msg.l1Algorithm : DEFAULT_L1_ALGORITHM;
       const scope: AnalysisScope = ANALYSIS_SCOPES.includes(msg.scope) ? msg.scope : 'full';
-      analyzeTab(tabId, date, scope, { l0Algorithm, l1Algorithm, useFullL1Diffs: msg.useFullL1Diffs === true });
+      // link results are only cached when full L1 diffs are on (see analyzeLinks), so the popup's cache checkbox turns those on
+      const useFullL1Diffs = msg.cacheLinkResults === true;
+      analyzeTab(tabId, date, scope, { l0Algorithm, l1Algorithm, useFullL1Diffs });
     } else if (msg.type === 'pause-tab' || msg.type === 'resume-tab' || msg.type === 'stop-tab') {
       controlTab(msg.tabId, msg.type);
     }
