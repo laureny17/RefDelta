@@ -165,13 +165,19 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
   // diff the snapshot against the live page with every differ. the CDX lookup above only gives us the
   // snapshot's link; following it to get the HTML is 1 more Wayback request (paced like the lookup)
   if (snapshot) {
-    // Check for cached L0 diff first
+    // highlight the L0 page's changes on it
+    const showChanges = (message: L0ChangesMessage) => {
+      if (isCurrent()) browser.tabs.sendMessage(tabId, message).catch(() => {}); // see save()
+    };
+
+    // Check for cached L0 diff first. one without the changes to highlight can't be used (e.g. saved when this page was
+    // an L1 link, or before they were saved)
     const cachedL0 = await getCachedDiff(livePage.url, DEFAULT_CACHE_MAX_AGE_MS, snapshot.timestamp, config.l0Algorithm);
-    if (cachedL0) {
+    if (cachedL0?.l0Changes) {
       // Use cached diff
       l0CacheHit = true;
       await update({ differMetrics: cachedL0.diff });
-      // TODO: could also cache/restore L0 changes for highlighting, but would need to store `runs` too
+      showChanges(cachedL0.l0Changes);
     } else {
       try {
         const snapshotHtml = await pauseOnRateLimit(control, update, () =>
@@ -182,10 +188,8 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
 
         // the selected L0 differ's diff, for highlighting the changes on the page (a benchmark config can run several)
         const algorithm = runs[config.l0Algorithm] ? config.l0Algorithm : Object.keys(runs)[0];
-        if (algorithm && isCurrent()) {
-          const message: L0ChangesMessage = { type: 'l0-changes', algorithm, runs: runs[algorithm]! };
-          browser.tabs.sendMessage(tabId, message).catch(() => {}); // see save()
-        }
+        const l0Changes: L0ChangesMessage | undefined = algorithm ? { type: 'l0-changes', algorithm, runs: runs[algorithm]! } : undefined;
+        if (l0Changes) showChanges(l0Changes);
 
         // Save L0 diff to IndexedDB for future cache hits
         const l0CrawlRecord: CrawlRecord = {
@@ -198,6 +202,7 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
           parent_url: null, // L0 has no parent
           diff: metrics,
           snapshot_target: snapshot.timestamp,
+          l0_changes: l0Changes,
         };
         saveCrawl(l0CrawlRecord).catch(() => {}); // Fire and forget
       } catch (err) {

@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import type { L0ChangesMessage } from "../analysis";
 import type { ChangeLabel } from "../classify/classify-interface";
 import type { DifferMetrics } from "../metrics";
 
@@ -40,6 +41,8 @@ export interface CrawlRecord {
   // always the L0 snapshot's timestamp, for the L0 page and its L1 links alike (null only if the L0 page has no snapshot).
   // missing in records saved before this field was added, so those are never reused
   snapshot_target?: string | null;
+  // L0 page only: the diff shown on the page, so a cached run can highlight the changes too. it's the page's whole text
+  l0_changes?: L0ChangesMessage;
 }
 
 interface AnalysisRecord {
@@ -225,6 +228,7 @@ export interface CachedDiff {
   diff: DifferMetrics[];
   crawlTimestamp: number;
   sessionId: string;
+  l0Changes?: L0ChangesMessage; // see CrawlRecord.l0_changes
 }
 
 // Get a cached diff for a URL if its latest one is recent enough and compares against the same snapshot
@@ -252,6 +256,7 @@ export async function getCachedDiff(
     diff: record.diff,
     crawlTimestamp: record.crawl_timestamp,
     sessionId: record.session_id,
+    l0Changes: record.l0_changes,
   };
 }
 

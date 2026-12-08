@@ -99,7 +99,8 @@ export interface AnalysisUpdateMessage {
 
 // sent from the background to the tab's content script once the L0 page is diffed: the selected L0 differ's whole
 // diff, for highlighting the page's changes on it (see entrypoints/content/changes.ts). sent once, not saved with the
-// Analysis, since it's the page's whole text
+// Analysis (which is re-saved on every update), since it's the page's whole text; it's saved with the cached L0 diff
+// instead (CrawlRecord.l0_changes in lib/storage/storage.ts)
 export interface L0ChangesMessage {
   type: 'l0-changes';
   algorithm: string;
