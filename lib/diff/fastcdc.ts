@@ -1,6 +1,6 @@
 // FastCDC but per word
 
-import { diffArrays, diffWords } from 'diff';
+import { diffArrays } from 'diff';
 import { htmlToBlocks } from '../parse/html';
 import type { DiffResult, TextRep } from './diff-interfaces';
 import { Differ, type DifferAbout } from './differ';
@@ -205,13 +205,15 @@ function refineChanges(changes: PreviewRun[]): PreviewRun[] {
     const after = inserted.join(' ');
 
     if (before && after) {
-      // Both deleted and inserted text: refine at word level
-      for (const change of diffWords(before, after)) {
+      // Both deleted and inserted text: refine at word level.
+      // Split on spaces only (diffWords would split off punctuation), since the overlay finds whole words
+      // like "cat." on the page
+      for (const change of diffArrays(before.split(' '), after.split(' '))) {
         result.push({
           op: change.added ? 'insert'
             : change.removed ? 'delete'
             : 'equal',
-          text: change.value,
+          text: change.value.join(' '),
         });
       }
     } else if (before) {
