@@ -17,18 +17,18 @@ The fetcher asks CDX for the exact timestamp, records the archived HTTP status, 
 npm run benchmark:fetch -- --id facebook-privacy-001
 
 # Include full diff timing and output size in a separate report
-npm run benchmark:dataset -- --mode diff --output /tmp/refdelta-dataset-diff.json
+npm run benchmark:dataset -- --mode diff --output benchmark/dataset/results-diff.json
 ```
 
-Both commands accept `--cache-dir <path>` to use a shared or alternate cache. The default cache and report are ignored by Git.
+Both commands accept `--cache-dir <path>` to use a shared or alternate cache. Git ignores the cache and both report paths above.
 
 ## Reading the report
 
 The evaluation writes `benchmark/dataset/results.json` with a result for every manifest ID. It exits with status 1 if any case lacks a required result, even though it still writes the report. Prediction disagreements are recorded in the report and do not change the exit code.
 
-Open [`analyze.ipynb`](analyze.ipynb) in Jupyter to visualize coverage, classification, similarity distributions, and runtime. The notebook accepts reports from either evaluation mode.
+Open [`analyze.ipynb`](analyze.ipynb) in Jupyter to visualize coverage, classification, similarity distributions, and runtime. The notebook also compares the BULD variants’ diff sizes and construction times when `results-diff.json` is available.
 
-- Content change uses RefDelta’s existing parsing, differs, and thresholds. It scores the content-labeled pairs with every L1 algorithm and maps `no_change` to `unchanged`. The default mode measures similarity only. Reports include per-pair scores and timings, confusion matrices, and recall among scored cases, with coverage counts by class.
+- Content change scores the content-labeled pairs with every L1 algorithm plus `buld` and `buld-word-refined`. The BULD variants share the same similarity score. Word refinement adds word-level edits to text updates in full-diff mode. The benchmark maps `no_change` to `unchanged`. Reports include per-pair scores and timings, confusion matrices, and recall among scored cases, with coverage counts by class.
 - Archived link rot is evaluated against every pair’s newer capture. An archived HTTP 404 or 410 is a positive prediction, and a 2xx response is a negative prediction. Other statuses and missing captures are unscored. This rule measures archive evidence of missing pages. Soft 404s and error pages that were captured with HTTP 200 can disagree with the manifest labels.
 
 The [Playwright benchmark](../README.md) continues to cover the extension's live browser workflow.

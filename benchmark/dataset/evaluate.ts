@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { BuldDiffer } from '../../lib/diff/buld';
 import {
   DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L1_ALGORITHMS, measureL1Diffs, measureL1Similarities,
 } from '../../lib/metrics';
@@ -9,6 +10,8 @@ import {
 
 const changeLabels = ['unchanged', 'minor', 'major'] as const;
 const rotLabels = ['present', '404'] as const;
+const datasetDiffers = [new BuldDiffer(), new BuldDiffer({ refineText: true })];
+const algorithms = [...L1_ALGORITHMS, ...datasetDiffers.map((differ) => differ.name)];
 const config = {
   l0Algorithm: DEFAULT_L0_ALGORITHM,
   l1Algorithm: DEFAULT_L1_ALGORITHM,
@@ -59,7 +62,9 @@ function evaluatePair(entry: DatasetCase, old: LoadedCapture, newer: LoadedCaptu
   const oldHtml = old.fixture?.html;
   const newHtml = newer.fixture?.html;
   const measure = mode === 'diff' ? measureL1Diffs : measureL1Similarities;
-  const metrics = expectedChange !== '404' && oldHtml && newHtml ? measure(oldHtml, newHtml, config) : [];
+  const metrics = expectedChange !== '404' && oldHtml && newHtml
+    ? measure(oldHtml, newHtml, config, datasetDiffers)
+    : [];
 
   return {
     id: entry.id,
@@ -140,7 +145,7 @@ async function main() {
     label, cases.filter((entry) => entry.label === label).length,
   ]));
   const linkRot = summarize(rotLabels, cases.map((entry) => entry.linkRot));
-  const content = Object.fromEntries(L1_ALGORITHMS.map((algorithm) => {
+  const content = Object.fromEntries(algorithms.map((algorithm) => {
     const observations = cases.flatMap(({ content }) => {
       if (!content) return [];
       const metric = content.metrics.find((candidate) => candidate.algorithm === algorithm);
@@ -150,7 +155,7 @@ async function main() {
     return [algorithm, summary];
   }));
   const totalBlocked = cases.filter(({ linkRot, content }) =>
-    !linkRot.predicted || (content && content.metrics.filter((metric) => 'label' in metric).length !== L1_ALGORITHMS.length),
+    !linkRot.predicted || (content && content.metrics.filter((metric) => 'label' in metric).length !== algorithms.length),
   ).length;
 
   const report = { mode, totalPairs: cases.length, labelCounts, totalBlocked, linkRot, content, cases };

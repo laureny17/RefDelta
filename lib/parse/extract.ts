@@ -41,13 +41,10 @@ export interface ExtractOptions {
 // `pageUrl` is the page's real URL (for a snapshot: the original URL, not the web.archive.org one); links are resolved against it
 export function extract(doc: Document, pageUrl: string, options: ExtractOptions = {}): PageContent {
   const { kohlschutter = false } = options;
-  if (!doc.body) {
+  const page = cleanPage(doc);
+  if (!page) {
     return { url: pageUrl, title: doc.title.trim(), blocks: [], text: '', links: [], malformed: [], images: [], boilerplate: { blocks: [], links: [], images: [] } };
   }
-  // copy so we don't modify the real page; script/style/hidden elements and Wayback's toolbar aren't content at all
-  const page = doc.body.cloneNode(true) as Element;
-  for (const el of page.querySelectorAll(`${NON_CONTENT}, ${WAYBACK_INJECTED}`)) el.remove();
-
   // step 2's classification runs BEFORE step 1 splits the page, so it sees the whole page like in the paper
   const classified = kohlschutter ? findBoilerplate(page) : [];
   const split = splitContent(page, doc);
@@ -78,12 +75,21 @@ export const BOILERPLATE =
 // snapshot with the "id_" URL flag, e.g. web.archive.org/web/<timestamp>id_/<url>)
 const WAYBACK_INJECTED = '#wm-ipp-base, #wm-ipp, #donato';
 
+// Start both text and tree extraction from the same cleaned copy.
+export function cleanPage(doc: Document): Element | null {
+  const body = doc.body;
+  if (!body) return null;
+  const page = body.cloneNode(true) as Element;
+  for (const el of page.querySelectorAll(`${NON_CONTENT}, ${WAYBACK_INJECTED}`)) el.remove();
+  return page;
+}
+
 // split `page` (already a cleaned copy; modified in place) into
 //   main: the page's own content, and
 //   boilerplate: the site chrome removed from it (in page order, except boilerplate found inside <main> comes last)
 // simple tag/role-based heuristic (step 1 above; Kohlschütter's classifier is step 2)
 // TODO: benchmark none vs. tags vs. tags + Kohlschütter and see how each changes diff results
-function splitContent(page: Element, doc: Document): { main: Element; boilerplate: Element } {
+export function splitContent(page: Element, doc: Document): { main: Element; boilerplate: Element } {
   // if the page marks its main content, use only that; everything else on the page is boilerplate
   const main = page.querySelector('main, [role="main"]');
   let root = page;
