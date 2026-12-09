@@ -221,13 +221,14 @@ function clippingBoxes(anchor: HTMLAnchorElement): Element[] {
 function linkResult(link: string, analysis: Analysis): LinkResult {
   const lookup = analysis.linkLookups?.[link];
   const diff = analysis.linkDiffs?.[link];
-  const stopped = analysis.linkLookupsStopped ?? (analysis.runState === 'stopped' ? 'stopped by user' : undefined);
+  const stopped = analysis.runState === 'stopped' ? 'stopped by user' : undefined;
   const snapshot = lookup && 'snapshot' in lookup ? lookup.snapshot : undefined;
   const snapshotLine = snapshot ? [`snapshot from ${snapshot.timestamp.slice(0, 4)}-${snapshot.timestamp.slice(4, 6)}-${snapshot.timestamp.slice(6, 8)}`] : [];
 
   if (lookup && 'error' in lookup) return { kind: 'failed', title: 'Check failed', details: [`snapshot lookup failed: ${lookup.error}`] };
   if (!diff) {
     if (stopped) return { kind: 'stopped', title: 'Not checked', details: [stopped] };
+    if (analysis.rateLimitedUntil) return { kind: 'pending', title: 'Paused', details: ['Wayback rate limit reached; resume from the popup', ...snapshotLine] };
     return { kind: 'pending', title: 'Checking…', details: snapshotLine };
   }
   if ('error' in diff) return { kind: 'failed', title: 'Check failed', details: [diff.error] };

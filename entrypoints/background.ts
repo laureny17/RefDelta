@@ -1,10 +1,12 @@
 import { ANALYSIS_SCOPES, analysisKey, CONFIG_KEY, type Analysis, type AnalysisScope, type AnalysisUpdateMessage, type AnalysisConfig, type L0ChangesMessage, type LinkLookup, type Times } from '@/lib/analysis';
-import { diffLink } from '@/lib/linkDiff';
+import { diffLink, type LinkDiff } from '@/lib/linkDiff';
 import type { PageContent } from '@/lib/parse/extract';
-import { DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS, measureL0Diffs } from '@/lib/metrics';
+import { DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS, measureL0Diffs, type DifferMetrics } from '@/lib/metrics';
 import { RunControl } from '@/lib/runControl';
 import { fetchSnapshotHtml, findSnapshot, type Snapshot } from '@/lib/wayback';
 import { WaybackRateLimitedError, waitForFreeSlot } from '@/lib/waybackRateLimit';
+import { saveAnalysis, getAnalysis, clearAnalysis, saveCrawl, getCachedDiff, getCachedDiffs, saveRun, type CrawlRecord, type ChangeType } from '@/lib/storage/storage';
+import { getSessionId, DEFAULT_CACHE_MAX_AGE_MS } from '@/lib/storage/session';
 
 // the current analysis run for each tab
 interface Run {
@@ -28,7 +30,9 @@ export default defineBackground(() => {
       const l0Algorithm = L0_ALGORITHMS.includes(msg.l0Algorithm) ? msg.l0Algorithm : DEFAULT_L0_ALGORITHM;
       const l1Algorithm = L1_ALGORITHMS.includes(msg.l1Algorithm) ? msg.l1Algorithm : DEFAULT_L1_ALGORITHM;
       const scope: AnalysisScope = ANALYSIS_SCOPES.includes(msg.scope) ? msg.scope : 'full';
-      analyzeTab(tabId, date, scope, { l0Algorithm, l1Algorithm });
+      // link results are only cached when full L1 diffs are on (see analyzeLinks), so the popup's cache checkbox turns those on
+      const useFullL1Diffs = msg.cacheLinkResults === true;
+      analyzeTab(tabId, date, scope, { l0Algorithm, l1Algorithm, useFullL1Diffs });
     } else if (msg.type === 'pause-tab' || msg.type === 'resume-tab' || msg.type === 'stop-tab') {
       controlTab(msg.tabId, msg.type);
     }
@@ -42,18 +46,16 @@ export default defineBackground(() => {
   browser.tabs.onRemoved.addListener((tabId) => clearTab(tabId));
 });
 
-// TEMPORARY: using storage.session for now;
-// TODO: replace/complement with IndexedDB
 function clearTab(tabId: number) {
   currentRun.get(tabId)?.control.stop(); // releases anything waiting on a pause
   currentRun.delete(tabId);
-  browser.storage.session.remove(analysisKey(tabId));
+  clearAnalysis(tabId).catch(() => {}); // Clear from IndexedDB
 }
 
-// save a tab's results (for the popup, which watches storage) and send them to the tab (for the overlay's badges)
+// save a tab's results (for the popup, which watches IndexedDB) and send them to the tab (for the overlay's badges)
 // TODO: both happen on every progress change; throttle if it gets expensive on pages with many links
 async function save(tabId: number, analysis: Analysis) {
-  await browser.storage.session.set({ [analysisKey(tabId)]: analysis });
+  await saveAnalysis(tabId, analysis);
   const message: AnalysisUpdateMessage = { type: 'analysis-update', analysis };
   // fails if the tab has no content script (e.g. a browser page) or is mid-navigation; the overlay just misses that update
   browser.tabs.sendMessage(tabId, message).catch(() => {});
@@ -65,8 +67,7 @@ async function controlTab(tabId: number, action: 'pause-tab' | 'resume-tab' | 's
   if (!run) {
     // no run in memory (e.g. the service worker was restarted), so there's nothing to resume:
     // mark saved results as stopped so the popup doesn't stay stuck on paused/running
-    const key = analysisKey(tabId);
-    const saved = (await browser.storage.session.get(key))[key] as Analysis | undefined;
+    const saved = await getAnalysis(tabId);
     if (saved && (saved.runState === 'running' || saved.runState === 'paused')) {
       await save(tabId, { ...saved, runState: 'stopped' });
     }
@@ -77,18 +78,18 @@ async function controlTab(tabId: number, action: 'pause-tab' | 'resume-tab' | 's
     run.control.pause();
     await run.update({ runState: 'paused' });
   } else if (action === 'resume-tab') {
-    run.control.resume();
-    await run.update({ runState: 'running' });
+    if (!run.control.resume()) return; // still rate-limited (the popup's button is disabled until then)
+    await run.update({ runState: 'running', rateLimitedUntil: undefined });
   } else {
     run.control.stop();
-    await run.update({ runState: 'stopped' });
+    await run.update({ runState: 'stopped', rateLimitedUntil: undefined });
   }
 }
 
 // analyze a single tab, saving results to storage.session as they become available
 // TEMPORARY: using storage.session for now;
 // TODO: replace/complement with IndexedDB
-async function analyzeTab(tabId: number, requestedDate: string | undefined, selectedScope: AnalysisScope, selected: Pick<AnalysisConfig, 'l0Algorithm' | 'l1Algorithm'>) {
+async function analyzeTab(tabId: number, requestedDate: string | undefined, selectedScope: AnalysisScope, selected: Pick<AnalysisConfig, 'l0Algorithm' | 'l1Algorithm' | 'useFullL1Diffs'>) {
   const key = analysisKey(tabId);
   const runId = ++nextRunId;
   currentRun.get(tabId)?.control.stop(); // a previous run on this tab (e.g. paused) stops starting new work
@@ -147,34 +148,73 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
 
   // Find either the latest L0 snapshot or the one closest to the requested date. Noon makes a
   // date-only selection neutral with respect to captures earlier/later on that calendar day.
+  // (timed() is inside pauseOnRateLimit, so a step's time doesn't include a rate-limit pause)
   let snapshot: Snapshot | null = null;
   try {
     const targetTimestamp = requestedDate ? `${requestedDate.replaceAll('-', '')}120000` : undefined;
-    snapshot = await timed(times, 'snapshotLookup', () => findSnapshot(livePage.url, targetTimestamp));
+    snapshot = await pauseOnRateLimit(control, update, () =>
+      timed(times, 'snapshotLookup', () => findSnapshot(livePage.url, targetTimestamp)),
+    );
     await update({ snapshot });
   } catch (err) {
     await update({ snapshotError: `${err}` });
   }
 
+  // Session ID for crawl storage (ULID-based, persists across tabs)
+  const sessionId = await getSessionId();
+  let l0CacheHit = false;
+
   // diff the snapshot against the live page with every differ. the CDX lookup above only gives us the
   // snapshot's link; following it to get the HTML is 1 more Wayback request (paced like the lookup)
   if (snapshot) {
-    try {
-      const snapshotHtml = await timed(times, 'snapshotDownload', () => fetchSnapshotHtml(snapshot));
-      const { metrics, runs } = await timed(times, 'differs', async () => measureL0Diffs(snapshotHtml, liveHtml, config));
-      await update({ differMetrics: metrics });
-      // the selected L0 differ's diff, for highlighting the changes on the page (a benchmark config can run several)
-      const algorithm = runs[config.l0Algorithm] ? config.l0Algorithm : Object.keys(runs)[0];
-      if (algorithm && isCurrent()) {
-        const message: L0ChangesMessage = { type: 'l0-changes', algorithm, runs: runs[algorithm]! };
-        browser.tabs.sendMessage(tabId, message).catch(() => {}); // see save()
+    // highlight the L0 page's changes on it
+    const showChanges = (message: L0ChangesMessage) => {
+      if (isCurrent()) browser.tabs.sendMessage(tabId, message).catch(() => {}); // see save()
+    };
+
+    // Check for cached L0 diff first. one without the changes to highlight can't be used (e.g. saved when this page was
+    // an L1 link, or before they were saved)
+    const cachedL0 = await getCachedDiff(livePage.url, DEFAULT_CACHE_MAX_AGE_MS, snapshot.timestamp, config.l0Algorithm);
+    if (cachedL0?.l0Changes) {
+      // Use cached diff
+      l0CacheHit = true;
+      await update({ differMetrics: cachedL0.diff });
+      showChanges(cachedL0.l0Changes);
+    } else {
+      try {
+        const snapshotHtml = await pauseOnRateLimit(control, update, () =>
+          timed(times, 'snapshotDownload', () => fetchSnapshotHtml(snapshot!)),
+        );
+        const { metrics, runs } = await timed(times, 'differs', async () => measureL0Diffs(snapshotHtml, liveHtml, config));
+        await update({ differMetrics: metrics });
+
+        // the selected L0 differ's diff, for highlighting the changes on the page (a benchmark config can run several)
+        const algorithm = runs[config.l0Algorithm] ? config.l0Algorithm : Object.keys(runs)[0];
+        const l0Changes: L0ChangesMessage | undefined = algorithm ? { type: 'l0-changes', algorithm, runs: runs[algorithm]! } : undefined;
+        if (l0Changes) showChanges(l0Changes);
+
+        // Save L0 diff to IndexedDB for future cache hits
+        const l0CrawlRecord: CrawlRecord = {
+          url: livePage.url,
+          status: 200,
+          session_id: sessionId,
+          parent_crawl_ts: start,
+          crawl_timestamp: Date.now(),
+          change_type: null, // L0 doesn't have a single change type
+          parent_url: null, // L0 has no parent
+          diff: metrics,
+          snapshot_target: snapshot.timestamp,
+          l0_changes: l0Changes,
+        };
+        saveCrawl(l0CrawlRecord).catch(() => {}); // Fire and forget
+      } catch (err) {
+        await update({ metricsError: `${err}` });
       }
-    } catch (err) {
-      await update({ metricsError: `${err}` });
     }
   }
 
-  // pausing/stopping takes effect here at the earliest: the L0 page (a few requests) always finishes
+  // the user's pause/stop takes effect here at the earliest: the L0 page (a few requests) always finishes,
+  // unless Wayback rate-limits it (see pauseOnRateLimit)
   await control.waitIfPaused();
   if (control.stopped) return;
 
@@ -186,7 +226,20 @@ async function analyzeTab(tabId: number, requestedDate: string | undefined, sele
   linksStart = performance.now();
   await update({ linksToLookUp, linkLookups: {}, linkDiffs: {} });
 
-  await analyzeLinks(linksToLookUp, snapshot?.timestamp, analysis, update, isCurrent, config, control);
+  await analyzeLinks(linksToLookUp, snapshot?.timestamp, analysis, update, isCurrent, config, control, start, sessionId, livePage.url);
+
+  // Save run record for latency analysis
+  const linkDiffCount = Object.keys(analysis.linkDiffs ?? {}).length;
+  saveRun({
+    url: livePage.url,
+    sessionId,
+    timestamp: Date.now(),
+    cacheHit: l0CacheHit,
+    times: { ...times },
+    linkCount: linkDiffCount,
+    algorithm: config.l0Algorithm,
+  }).catch(() => {}); // Fire and forget
+
   await finish();
 }
 
@@ -200,25 +253,79 @@ async function timed<T>(times: Times, step: Exclude<keyof Times, 'total'>, fn: (
   }
 }
 
-// check (+ diff, if it has a snapshot) one L1 link and save the result; returns true if Wayback rate-limited us
-// (then the caller should stop, like after a rate-limited lookup)
-async function diffAndSave(
+// run `request` (something that sends Wayback requests). if Wayback rate-limits us (429), pause the whole run instead of
+// failing, and try the same request again once the user resumes, so no progress is lost. resuming is only possible after
+// the block is over (see RunControl.resume); we never retry on our own (see waybackRateLimit.ts).
+// throws the WaybackRateLimitedError only if the run is stopped instead of resumed
+async function pauseOnRateLimit<T>(
+  control: RunControl,
+  update: (changes: Partial<Analysis>) => Promise<void>,
+  request: () => Promise<T>,
+): Promise<T> {
+  while (true) {
+    try {
+      return await request();
+    } catch (err) {
+      if (!(err instanceof WaybackRateLimitedError) || control.stopped) throw err;
+      control.pause(err.blockedUntil);
+      await update({ runState: 'paused', rateLimitedUntil: control.blockedUntil });
+      await control.waitIfPaused();
+      if (control.stopped) throw err;
+    }
+  }
+}
+
+// check (+ diff, if it has a snapshot) one L1 link and save the result. if Wayback rate-limits us, the run pauses and the
+// link is retried on resume (re-fetching the live page too); throws only if stopped while rate-limited
+// NOTE: cache is checked upfront in analyzeLinks, so this only handles uncached links
+async function diffAndSaveUncached(
   link: string,
   snapshot: Snapshot | null,
+  targetTimestamp: string | undefined, // what `snapshot` was looked up with (see analyzeLinks)
   analysis: Analysis,
   update: (changes: Partial<Analysis>) => Promise<void>,
   isCurrent: () => boolean,
   config: AnalysisConfig,
-): Promise<boolean> {
-  try {
-    const diff = await diffLink(link, snapshot, (phase) => void update({ linkPhases: { ...analysis.linkPhases, [link]: phase } }), config);
-    if (isCurrent()) await update({ linkDiffs: { ...analysis.linkDiffs, [link]: diff } });
-    return false;
-  } catch (err) {
-    if (!(err instanceof WaybackRateLimitedError)) throw err; // diffLink returns other errors instead of throwing
-    await update({ linkLookupsStopped: err.message });
-    return true;
+  control: RunControl,
+  start: number,
+  sessionId: string,
+  parentUrl: string,
+): Promise<void> {
+  const diff = await pauseOnRateLimit(control, update, () =>
+    diffLink(link, snapshot, (phase) => void update({ linkPhases: { ...analysis.linkPhases, [link]: phase } }), config),
+  );
+  if (isCurrent()) {
+    await update({ linkDiffs: { ...analysis.linkDiffs, [link]: diff } });
+
+    // Save to crawls store when useFullL1Diffs is enabled (for persistent diff storage with indexes)
+    if (config.useFullL1Diffs && 'metrics' in diff) {
+      const crawlRecord: CrawlRecord = {
+        url: link,
+        status: diff.live.status,
+        session_id: sessionId,
+        parent_crawl_ts: start,
+        crawl_timestamp: Date.now(),
+        change_type: getChangeType(diff),
+        parent_url: parentUrl,
+        diff: diff.metrics as DifferMetrics[],
+        snapshot_target: targetTimestamp ?? null,
+      };
+      saveCrawl(crawlRecord).catch(() => {}); // Fire and forget, don't block analysis
+    }
   }
+}
+
+// Extract change type from diff result for crawl storage
+function getChangeType(diff: LinkDiff): ChangeType | null {
+  if ('rot' in diff) return 'rotted';
+  if ('metrics' in diff) {
+    // Use the first metric's label as the change type
+    const firstMetric = diff.metrics[0];
+    if (firstMetric && !('error' in firstMetric)) {
+      return firstMetric.label as ChangeType;
+    }
+  }
+  return null;
 }
 
 // look up + check every L1 link, starting one lookup per rate-limit slot without waiting for earlier ones to
@@ -232,48 +339,69 @@ async function analyzeLinks(
   isCurrent: () => boolean,
   config: AnalysisConfig,
   control: RunControl,
+  start: number,
+  sessionId: string,
+  parentUrl: string,
 ) {
-  let rateLimitHit = false;
+  // OPTIMIZATION: batch check all caches upfront (when useFullL1Diffs is enabled)
+  // This avoids waiting for rate-limit slots for cached links
+  const cachedDiffs = config.useFullL1Diffs
+    ? await getCachedDiffs(linksToLookUp, DEFAULT_CACHE_MAX_AGE_MS, targetTimestamp ?? null, config.l1Algorithm)
+    : new Map();
+
+  // Process ALL cached links in a single batch update (no sequential awaits)
+  if (cachedDiffs.size > 0 && isCurrent() && !control.stopped) {
+    const batchedLinkDiffs: Record<string, LinkDiff> = {};
+    for (const [link, cached] of cachedDiffs) {
+      batchedLinkDiffs[link] = {
+        live: { status: 200 },
+        metrics: cached.diff,
+        durationMs: 0,
+        timings: { liveFetchMs: 0, totalMs: 0 },
+      };
+    }
+    await update({ linkDiffs: { ...analysis.linkDiffs, ...batchedLinkDiffs } });
+  }
+
+  // Filter out cached links - only rate-limit the ones we need to fetch
+  const uncachedLinks = linksToLookUp.filter(link => !cachedDiffs.has(link));
 
   const lookUpLink = async (link: string) => {
-    const startTime = performance.now();
+    let startTime = performance.now();
     let result: LinkLookup;
 
     try {
-      // not awaited: the lookup has to take its rate-limit slot right away, or the loop below would see the
-      // slot still free and start more lookups while this save is in progress
-      void update({ linkPhases: { ...analysis.linkPhases, [link]: 'lookingUp' } });
-      const snapshot = await findSnapshot(link, targetTimestamp);
+      const snapshot = await pauseOnRateLimit(control, update, () => {
+        startTime = performance.now(); // a retry after a rate-limit pause is timed from its own start
+        // not awaited: the lookup has to take its rate-limit slot right away, or the loop below would see the
+        // slot still free and start more lookups while this save is in progress
+        void update({ linkPhases: { ...analysis.linkPhases, [link]: 'lookingUp' } });
+        return findSnapshot(link, targetTimestamp);
+      });
       result = { snapshot, durationMs: performance.now() - startTime };
     } catch (err) {
-      const durationMs = performance.now() - startTime;
-      if (err instanceof WaybackRateLimitedError) {
-        rateLimitHit = true;
-        await update({ linkLookupsStopped: err.message });
-        return;
-      }
-      result = { error: `${err}`, durationMs };
+      if (err instanceof WaybackRateLimitedError) return; // stopped while rate-limited: the link was never checked
+      result = { error: `${err}`, durationMs: performance.now() - startTime };
     }
 
-    if (!isCurrent() || rateLimitHit) return;
+    if (!isCurrent()) return;
     const updatedLookups = { ...analysis.linkLookups, [link]: result };
     const totalDurationMs = Object.values(updatedLookups).reduce((sum, r) => sum + r.durationMs, 0);
     await update({ linkLookups: updatedLookups, totalDurationMs });
+    if (!('snapshot' in result)) return;
 
     // check every looked-up link for link rot (and diff it if it has a snapshot); the snapshot fetch goes
     // through waybackFetch, on the download clock (so it doesn't hold up the remaining lookups)
-    if ('snapshot' in result) {
-      if (await diffAndSave(link, result.snapshot, analysis, update, isCurrent, config)) rateLimitHit = true;
-    }
+    await diffAndSaveUncached(link, result.snapshot, targetTimestamp, analysis, update, isCurrent, config, control, start, sessionId, parentUrl);
   };
 
   // start one lookup per free slot (without waiting for it to finish); stop starting new ones once
-  // this run is outdated, stopped, or a 429 came back. while paused, wait (lookups already sent keep going)
+  // this run is outdated or stopped. while paused (by the user or a 429), wait (lookups already sent keep going)
   const lookupPromises: Promise<void>[] = [];
-  for (const link of linksToLookUp) {
+  for (const link of uncachedLinks) {
     await waitForFreeSlot('lookup');
     await control.waitIfPaused();
-    if (!isCurrent() || control.stopped || rateLimitHit) break;
+    if (!isCurrent() || control.stopped) break;
     lookupPromises.push(lookUpLink(link));
   }
 

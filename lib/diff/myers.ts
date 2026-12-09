@@ -69,7 +69,7 @@ export class MyersDiffer extends Differ<TextRep, MyersDiff> {
     };
   }
 
-  // the diff's runs, in order (the popup's preview + the on-page overlay show these).
+  // the diff's runs, in order (the on-page overlay shows these).
   // for blocks, a replaced block (deleted blocks followed right away by inserted ones) is refined word by word, so a
   // paragraph with one edited word shows that word as changed, not the whole paragraph. only affects what's shown:
   // the similarity still counts whole blocks

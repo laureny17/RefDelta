@@ -8,21 +8,27 @@ const KEEP_ALIVE_MS = 20 * 1000;
 export class RunControl {
   paused = false;
   stopped = false;
+  blockedUntil = 0; // can't be resumed before this time (Wayback rate limit)
   private waiters: (() => void)[] = []; // callers of waitIfPaused, released on resume/stop
   private keepAliveTimer?: ReturnType<typeof setInterval>;
 
   // `keepAlive`: a cheap extension API call, made every KEEP_ALIVE_MS while paused
   constructor(private keepAlive: () => void) {}
 
-  pause() {
+  // `blockedUntil`: for a pause caused by Wayback's rate limit, when resuming is allowed again
+  pause(blockedUntil = 0) {
     if (this.stopped) return;
     this.paused = true;
+    this.blockedUntil = Math.max(this.blockedUntil, blockedUntil);
     this.keepAliveTimer ??= setInterval(this.keepAlive, KEEP_ALIVE_MS);
   }
 
-  resume() {
+  // returns false (and stays paused) if it's too early to resume
+  resume(): boolean {
+    if (Date.now() < this.blockedUntil) return false;
     this.paused = false;
     this.release();
+    return true;
   }
 
   stop() {

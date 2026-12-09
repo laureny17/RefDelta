@@ -22,7 +22,7 @@ Open a page, click **Analyze this page**, and RefDelta:
 - **Scope:** which links to check. Visible links only (the default), blocks you pick on the page, or the full page. Each option shows its link count and an estimated time.
 - **Date:** compare against the snapshot closest to a date, or the latest one.
 - **Algorithms:** which differ to use for L0 and for L1, with an "About the algorithms" section explaining each.
-- **Results:** the L0 similarity, label (unchanged / minor / major), timings and a preview of the diff, plus each L1 link's status. A run can be paused, resumed or stopped, and keeps going if the popup is closed.
+- **Results:** the L0 similarity, label (unchanged / minor / major) and timings, plus each L1 link's status. A run can be paused, resumed or stopped, and keeps going if the popup is closed.
 
 ## How it works
 
@@ -41,7 +41,7 @@ Open a page, click **Analyze this page**, and RefDelta:
 ```
 
 - **Parsing** (`lib/parse/`): HTML → the page's main text as blocks (paragraphs, headings, list items), with boilerplate like menus and footers removed. The same parser runs on the live page and on snapshots, so they're compared like for like.
-- **Wayback** (`lib/wayback.ts`, `lib/waybackRateLimit.ts`): every Wayback request is paced under the Internet Archive's limits (24 lookups/min, ~456 downloads/min). On a 429 (rate limited), all requests pause for at least 10 minutes, since ignoring it can get the IP blocked.
+- **Wayback** (`lib/wayback.ts`, `lib/waybackRateLimit.ts`): every Wayback request is paced under the Internet Archive's limits (24 lookups/min, ~456 downloads/min). On a 429 (rate limited), all requests are blocked for at least 10 minutes, since ignoring it can get the IP blocked. The run pauses itself and keeps its progress; once the wait is over, **Resume** is enabled and it continues where it left off.
 - **L1 links** (`lib/linkDiff.ts`): a link counts as **rot** if the live page returns an error (404, 410, 5xx) or can't be reached. It's **skipped** if it has no snapshot, isn't HTML, or is blocked (401 / 403 / 429). Otherwise it gets a similarity score only. To see a link's full diff, open it and analyze it as a new L0 page.
 - **Pipeline** (`entrypoints/background.ts`): runs the steps above and saves progress after each one. The saved results have the shape of `Analysis` in `lib/analysis.ts`.
 

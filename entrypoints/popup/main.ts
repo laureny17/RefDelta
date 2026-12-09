@@ -3,10 +3,10 @@ import { ANALYSIS_SCOPES, analysisKey, LINK_COUNTS_PORT, type RunSettings, type 
 import { SHOW_DEV_METRICS } from '@/lib/devFlags';
 import { ALGORITHM_ABOUT, DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS } from '@/lib/metrics';
 import type { LinkDiff } from '@/lib/linkDiff';
-import type { DifferMetrics } from '@/lib/metrics';
 import type { Snapshot } from '@/lib/wayback';
 import { LOOKUP_INTERVAL_MS } from '@/lib/waybackRateLimit';
 import { estimateText, roughDuration } from '@/lib/estimate';
+import { getAnalysis } from '@/lib/storage/storage';
 
 // each L1 link's status, shown as a badge at the start of its line (and counted in the links heading, in this order).
 // `kind` picks the badge color (see .link-status in style.css)
@@ -21,7 +21,7 @@ const STATUS_KINDS = {
   'no snapshot': 'skipped',
   'not diffed': 'skipped',
   'failed': 'error',
-  'stopped': 'stopped', // lookups stopped (e.g. Wayback rate limit) before this link finished
+  'stopped': 'stopped', // the user stopped the run before this link finished
 } as const;
 const STATUS_LABELS = Object.keys(STATUS_KINDS) as StatusLabel[];
 type StatusLabel = keyof typeof STATUS_KINDS;
@@ -43,6 +43,14 @@ app.innerHTML = `
     <select id="l0-algorithm">${options(L0_ALGORITHMS)}</select>
     <label for="l1-algorithm">Link algorithm</label>
     <select id="l1-algorithm">${options(L1_ALGORITHMS)}</select>
+    <div class="toggle-row">
+      <label class="toggle-label" for="cache-links">
+        <input id="cache-links" type="checkbox">
+        <span>Cache link diff results</span>
+      </label>
+      <button class="help" type="button" aria-label="What does this do?" aria-describedby="cache-links-help">?</button>
+      <span id="cache-links-help" class="help-text" role="tooltip">Saves each linked page's score, so checking the same links again within 24 hours is much faster. Saved scores are only used if this is on and the page's snapshot and link algorithm are the same.</span>
+    </div>
   </div>
   <details class="algorithm-about">
     <summary>About the algorithms</summary>
@@ -76,6 +84,7 @@ const resumeButton = document.querySelector<HTMLButtonElement>('#resume')!;
 const stopButton = document.querySelector<HTMLButtonElement>('#stop')!;
 const scopeInputs = [...document.querySelectorAll<HTMLInputElement>('input[name="scope"]')];
 const progress = document.querySelector<HTMLParagraphElement>('#progress')!;
+const cacheLinksCheckbox = document.querySelector<HTMLInputElement>('#cache-links')!;
 
 // one <option> per algorithm name
 function options(names: string[]): string {
@@ -96,9 +105,7 @@ function algorithmAbout(): string {
 }
 
 // display of results in popup is a TEMPORARY feature
-// background script does the work and saves results to storage.session -> closing the popup doesn't stop analysis
-// TEMPORARY: using storage.session for now;
-// TODO: replace/complement with IndexedDB
+// background script does the work and saves results to IndexedDB -> closing the popup doesn't stop analysis
 
 // Check if tab ID is provided in URL (for programmatic access, e.g. from benchmark)
 const urlParams = new URLSearchParams(window.location.search);
@@ -116,18 +123,39 @@ const key = analysisKey(tabId);
 const SCOPE_KEY = 'popupScope'; // storage.local: a popup convenience only, not part of any results
 const savedScope = (await browser.storage.local.get(SCOPE_KEY))[SCOPE_KEY] as AnalysisScope | undefined;
 setScope(savedScope && ANALYSIS_SCOPES.includes(savedScope) ? savedScope : 'visible');
+
+// Load saved link cache preference (kept until the browser closes)
+const CACHE_LINKS_KEY = 'popupCacheLinkResults'; // storage.session: only remembers the checkbox; its value is sent with each run
+cacheLinksCheckbox.checked = (await browser.storage.session.get(CACHE_LINKS_KEY))[CACHE_LINKS_KEY] === true;
+
+// Save link cache preference when toggled
+cacheLinksCheckbox.addEventListener('change', () => {
+  browser.storage.session.set({ [CACHE_LINKS_KEY]: cacheLinksCheckbox.checked });
+});
+
 const scopeWarning = document.querySelector<HTMLParagraphElement>('#scope-warning')!;
 let linkCounts: LinkCounts | undefined; // filled in once the page answers (below)
 const LONG_RUN_MS = 2 * 60 * 1000; // warn before a full-page run longer than this
 let isRunActive = false; // set by renderRunControls; the warning is only for starting a run
+let resumeTimer: ReturnType<typeof setTimeout> | undefined; // re-renders when Resume becomes available (set by renderRunControls)
 
 // show any results from an earlier run of the same page on this tab
-const stored = await browser.storage.session.get(key);
-render(stored[key] as Analysis | undefined);
+const stored = await getAnalysis(tabId);
+render(stored);
 
-// re-render whenever the background script re-saves progress
-browser.storage.session.onChanged.addListener((changes) => {
-  if (changes[key]) render(changes[key].newValue as Analysis | undefined);
+// Poll IndexedDB for updates (since IndexedDB doesn't have a native change listener)
+// The background script updates IndexedDB frequently, so we poll every 500ms when popup is open
+let pollInterval: number | null = setInterval(async () => {
+  const analysis = await getAnalysis(tabId);
+  render(analysis);
+}, 500);
+
+// Stop polling when popup closes
+window.addEventListener('unload', () => {
+  if (pollInterval !== null) {
+    clearInterval(pollInterval);
+    pollInterval = null;
+  }
 });
 
 for (const input of scopeInputs) {
@@ -168,7 +196,12 @@ function setScope(scope: AnalysisScope) {
 }
 
 startButton.addEventListener('click', async () => {
-  const settings: RunSettings = { date: dateInput.value || undefined, l0Algorithm: l0Select.value, l1Algorithm: l1Select.value };
+  const settings: RunSettings = {
+    date: dateInput.value || undefined,
+    l0Algorithm: l0Select.value,
+    l1Algorithm: l1Select.value,
+    cacheLinkResults: cacheLinksCheckbox.checked,
+  };
   if (selectedScope() === 'select') {
     // picking happens on the page, which the popup would cover (and clicking the page closes it anyway): hand the
     // settings to the page's picker and close. the run starts once the selection is confirmed there
@@ -197,30 +230,48 @@ stopButton.addEventListener('click', () => browser.runtime.sendMessage({ type: '
 
 // buttons follow the SAVED run state (not anything local to the popup), so reopening the popup mid-run shows the right ones:
 //   no run / done / stopped: Start; running: Pause + Stop; paused: Resume + Stop
+// after a Wayback rate limit, Resume is disabled until the block is over (the background checks this too)
 // the date + algorithm selects are locked during a run, so they always match what's running
-function renderRunControls(runState: RunState | undefined) {
+function renderRunControls(analysis: Analysis | undefined) {
+  const runState: RunState | undefined = analysis?.runState;
   const active = runState === 'running' || runState === 'paused';
   startButton.hidden = active;
   pauseButton.hidden = runState !== 'running';
   resumeButton.hidden = runState !== 'paused';
   stopButton.hidden = !active;
-  for (const input of [dateInput, l0Select, l1Select, ...scopeInputs]) input.disabled = active;
+  const waitMs = (analysis?.rateLimitedUntil ?? 0) - Date.now();
+  resumeButton.disabled = waitMs > 0;
+  clearTimeout(resumeTimer);
+  if (waitMs > 0) {
+    resumeTimer = setTimeout(() => {
+      renderRunControls(analysis);
+      renderProgress(analysis);
+    }, waitMs + 100); // a bit late, so the time has definitely passed
+  }
+  for (const input of [dateInput, l0Select, l1Select, cacheLinksCheckbox, ...scopeInputs]) input.disabled = active;
   isRunActive = active;
 }
 
 // L1 progress, e.g. "38/50 links · ~30 s left".
-// shown whenever there are links to check, with or without SHOW_DEV_METRICS
+// shown whenever there are links to check, with or without SHOW_DEV_METRICS (and during a rate-limit pause, which can
+// also happen before the links, on the page's own snapshot)
 function renderProgress(analysis: Analysis | undefined) {
   const links = analysis?.linksToLookUp;
-  progress.hidden = !links;
-  if (!analysis || !links) return;
+  const rateLimit = analysis?.rateLimitedUntil ? rateLimitText(analysis.rateLimitedUntil) : undefined;
+  progress.hidden = !links && !rateLimit;
+  if (!analysis) return;
+  if (!links) {
+    progress.textContent = rateLimit ?? '';
+    return;
+  }
   const { linkPhases = {}, linkLookups = {}, linkDiffs = {} } = analysis;
 
   // a link is finished once it has a diff result, or its lookup failed (then it's never diffed)
   const finished = links.filter((link) => linkDiffs[link] || 'error' in (linkLookups[link] ?? {})).length;
   let text = `${finished}/${links.length} links`;
 
-  if (analysis.runState === 'paused') text += ' · paused';
+  if (rateLimit) text += ` · ${rateLimit}`;
+  else if (analysis.runState === 'paused') text += ' · paused';
   else if (analysis.runState === 'running') {
     // each link waits for one lookup slot (24/min), which is the bottleneck; the rest (live fetch, snapshot download
     // at ~456/min, diffing) mostly overlaps with later lookups. optimistic: other tabs' lookups share the same clock
@@ -230,9 +281,15 @@ function renderProgress(analysis: Analysis | undefined) {
   progress.textContent = text;
 }
 
+// why the run paused itself, and when it can be resumed
+function rateLimitText(until: number): string {
+  if (Date.now() >= until) return 'paused by the Wayback rate limit; ready to resume';
+  const time = new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  return `paused: Wayback rate limit reached. You can resume at ${time}`;
+}
 
 function render(analysis: Analysis | undefined) {
-  renderRunControls(analysis?.runState);
+  renderRunControls(analysis);
   renderProgress(analysis);
   if (!analysis) return; // not analyzed yet
   // Don't overwrite a date while the user is editing it as background progress re-renders.
@@ -262,7 +319,7 @@ function render(analysis: Analysis | undefined) {
 }
 
 // DEV ONLY (SHOW_DEV_METRICS): overall metrics for the run, as one table of grouped rows
-// (time per step, the L0 differ's stats, L1 totals), then collapsible L0 diff preview(s) + the per-link list.
+// (time per step, the L0 differ's stats, L1 totals), then the collapsible per-link list.
 // per-link metrics will move next to each link's badge in the overlay
 function devMetricsBox(analysis: Analysis, links: string[], open: Set<string | undefined>): HTMLElement {
   const { times = {}, totalDurationMs, linkDiffs = {} } = analysis;
@@ -301,12 +358,10 @@ function devMetricsBox(analysis: Analysis, links: string[], open: Set<string | u
       ? `${duration(diffed.reduce((sum, d) => sum + d.durationMs, 0) / diffed.length)} total · ${duration(computeTotal / diffed.length)} compute`
       : '–'],
   ];
-  if (analysis.linkLookupsStopped) l1Rows.push(['stopped', analysis.linkLookupsStopped]);
   addGroup(table, `L1 · ${analysis.l1Algorithm ?? '?'}`, l1Rows);
 
   box.append(
     table,
-    ...diffPreviews(analysis, open),
     expandableList('links', `${links.length} links`, links.map((link, i) => linkItem(link, statuses[i]!)), open),
   );
   return box;
@@ -356,8 +411,8 @@ function linkItem(link: string, { label, details }: LinkStatus): (string | Node)
 // a link's status: its result if it has one, otherwise the step it's on (see LinkPhase in lib/analysis.ts)
 function linkStatus(link: string, analysis: Analysis): LinkStatus {
   const { linkPhases = {}, linkLookups = {}, linkDiffs = {} } = analysis;
-  // links that never got a result because lookups stopped (Wayback rate limit, or the user's stop button)
-  const stopped = analysis.linkLookupsStopped ?? (analysis.runState === 'stopped' ? 'stopped by user' : undefined);
+  // links that never got a result because the user stopped the run
+  const stopped = analysis.runState === 'stopped';
   // L1 lookups only start after the page's own snapshot lookup + diff
   if (!analysis.linksToLookUp) {
     return { label: 'waiting: lookup', details: ["waiting for the page's own snapshot + diff to finish first"] };
@@ -420,37 +475,6 @@ function l0Rows(analysis: Analysis): Row[] {
       [name('diff size'), `${(r.sizeBytes / 1024).toFixed(1)} KB`],
       [name('similarity'), `${(r.similarity * 100).toFixed(1)}% (${r.label}; placeholder thresholds)`],
     ];
-  });
-}
-
-// one collapsible preview of each L0 differ's diff: inserted text green, deleted red, unchanged dimmed (see style.css).
-// TEMPORARY until the overlay highlights the L0 diff on the page itself
-function diffPreviews(analysis: Analysis, open: Set<string | undefined>): HTMLElement[] {
-  const ok = (analysis.differMetrics ?? []).filter((r): r is Extract<DifferMetrics, { timings: unknown }> => !('error' in r));
-  return ok.map(({ algorithm, preview }) => {
-    // nothing to expand (e.g. the differ has no preview()); "0 changed runs" would wrongly suggest nothing changed
-    if (!preview.length) {
-      const note = document.createElement('p');
-      note.textContent = `${algorithm}: no preview`;
-      return note;
-    }
-    const key = `preview-${algorithm}`; // keeps it expanded across re-renders, like expandableList
-    const details = document.createElement('details');
-    details.dataset.key = key;
-    details.open = open.has(key);
-    const summary = document.createElement('summary');
-    summary.textContent = `L0 diff preview (${algorithm}): ${preview.filter((p) => p.op !== 'equal').length} changed runs`;
-    const body = document.createElement('div');
-    body.className = 'diff-preview';
-    // each run of equal/inserted/deleted tokens becomes a span styled by its op
-    for (const { op, text } of preview) {
-      const span = document.createElement('span');
-      span.className = op;
-      span.textContent = text + ' ';
-      body.append(span);
-    }
-    details.append(summary, body);
-    return details;
   });
 }
 
