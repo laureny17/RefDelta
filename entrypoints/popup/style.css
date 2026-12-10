@@ -25,49 +25,181 @@ a:hover {
 
 body {
   margin: 0;
-  display: flex;
-  place-items: center;
-  min-width: 320px;
-  min-height: 100vh;
+  min-width: 420px;
 }
 
 h1 {
-  font-size: 3.2em;
+  margin: 0 0 0.75rem;
+  font-size: 1.4em;
   line-height: 1.1;
 }
 
 #app {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 2rem;
-  text-align: center;
+  padding: 1.25rem;
 }
 
-#snapshot-date {
-  display: block;
-  margin: 0.4rem auto 1rem;
+/* date + algorithm selects: label on the left, control on the right */
+.controls {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.4rem 0.75rem;
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+.controls input,
+.controls select {
   font: inherit;
 }
 
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: filter 300ms;
+/* link cache checkbox */
+.toggle-row {
+  grid-column: 1 / -1;
+  position: relative; /* .help-text is placed under the row */
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.25rem;
 }
-.logo:hover {
-  filter: drop-shadow(0 0 2em #54bc4ae0);
-}
-.logo.vanilla:hover {
-  filter: drop-shadow(0 0 2em #3178c6aa);
+.toggle-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  font-size: 0.9em;
+  opacity: 0.9;
 }
 
-.card {
-  padding: 2em;
+.toggle-label input[type="checkbox"] {
+  width: 1em;
+  height: 1em;
+  cursor: pointer;
+}
+.toggle-label:hover {
+  opacity: 1;
 }
 
-.read-the-docs {
-  color: #888;
+/* "?" next to a setting: its explanation shows while hovered or focused (clicking focuses it) */
+.toggle-row .help {
+  width: 1.5em;
+  height: 1.5em;
+  padding: 0;
+  border: 1px solid rgba(128, 128, 128, 0.6);
+  border-radius: 50%;
+  font-size: 0.75em;
+  line-height: 1;
+  cursor: help;
+}
+.help-text {
+  display: none;
+  position: absolute;
+  top: calc(100% + 0.3rem);
+  left: 0;
+  right: 0;
+  z-index: 1;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  border-radius: 6px;
+  font-size: 0.85em;
+  background: Canvas; /* opaque, follows light / dark mode */
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.help:hover + .help-text,
+.help:focus + .help-text {
+  display: block;
+}
+
+/* "About the algorithms": collapsed by default, under the algorithm selects */
+.algorithm-about {
+  margin-bottom: 0.75rem;
+  font-size: 0.9em;
+}
+.algorithm-about summary {
+  cursor: pointer;
+  opacity: 0.8;
+}
+.algorithm-about section {
+  margin-top: 0.5rem;
+  padding-left: 0.6rem;
+  border-left: 2px solid rgba(128, 128, 128, 0.4);
+}
+.algorithm-about h2 {
+  margin: 0;
+  font-size: 1em;
+  font-family: ui-monospace, monospace; /* same as the names in the selects */
+}
+.algorithm-about p {
+  margin: 0.1rem 0 0;
+}
+
+#progress {
+  margin: 0 0 0.75rem;
+  font-size: 0.9em;
+  opacity: 0.8;
+}
+
+/* scope choice: a segmented control (radio buttons styled as joined buttons) */
+.scope {
+  display: flex;
+  margin-bottom: 0.75rem;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.scope label {
+  flex: 1;
+  display: flex; /* so the span (and its selected tint) fills the full height */
+  cursor: pointer;
+}
+.scope label + label {
+  border-left: 1px solid rgba(128, 128, 128, 0.4);
+}
+.scope input {
+  position: absolute;
+  opacity: 0; /* still focusable + arrow-key navigable */
+}
+.scope span {
+  flex: 1;
+  padding: 0.4em 0.3em;
+  text-align: center;
+}
+.scope small {
+  display: block;
+  white-space: nowrap; /* "212 links · ~9 min" on one line */
+  font-size: 0.8em;
+  font-weight: 400;
+  opacity: 0.7;
+}
+.scope small:empty {
+  display: none;
+}
+/* selected: shown by the background only (bolding the text would make it wider, so it'd jump on click) */
+.scope input:checked + span {
+  background: rgba(100, 108, 255, 0.2);
+}
+.scope input:focus-visible + span {
+  outline: 2px solid #646cff;
+  outline-offset: -2px;
+}
+.scope input:disabled + span {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#scope-warning {
+  margin: -0.25rem 0 0.75rem;
+  font-size: 0.85em;
+  color: #9a6700;
+}
+@media (prefers-color-scheme: dark) {
+  #scope-warning {
+    color: #d29922;
+  }
+}
+
+.run-buttons {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
 }
 
 button {
@@ -83,6 +215,11 @@ button {
 }
 button:hover {
   border-color: #646cff;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  border-color: transparent;
 }
 button:focus,
 button:focus-visible {
@@ -102,46 +239,42 @@ button:focus-visible {
   }
 }
 
-/* TEMPORARY: time + differ metrics sections (see timesSection, metricsSection in main.ts) */
-.times,
-.differ-metrics {
-  text-align: left;
+/* DEV ONLY: dev metrics box (see devMetricsBox in main.ts) */
+.dev-metrics {
+  margin-top: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  border-radius: 8px;
+  font-size: 0.85em;
 }
-.times table,
-.differ-metrics table {
+.dev-metrics table {
+  width: 100%;
   border-collapse: collapse;
-  font-size: 0.85em;
 }
-.times td,
-.differ-metrics th,
-.differ-metrics td {
-  padding: 2px 8px;
+.dev-metrics th {
+  padding: 0.5rem 0 0.15rem;
+  text-align: left;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.3);
+}
+.dev-metrics tr:first-child th {
+  padding-top: 0; /* no gap above the first group */
+}
+.dev-metrics td {
+  padding: 1px 0;
+  vertical-align: top;
+}
+.dev-metrics td:first-child {
+  padding-right: 1rem;
   white-space: nowrap;
+  opacity: 0.75;
 }
-.times td:last-child {
-  white-space: normal; /* let the descriptions wrap */
-  opacity: 0.7;
-}
-.diff-preview {
-  white-space: pre-wrap;
-  font-size: 0.85em;
-  max-height: 300px;
-  overflow-y: auto;
-}
-.diff-preview .equal {
-  opacity: 0.6;
-}
-.diff-preview .insert {
-  background: rgba(46, 160, 67, 0.35);
-}
-.diff-preview .delete {
-  background: rgba(248, 81, 73, 0.35);
-  text-decoration: line-through;
+.dev-metrics details {
+  margin-top: 0.4rem;
 }
 
 /* TEMPORARY: L1 link list, one status badge at the start of each line (see linkItem in main.ts) */
 details[data-key='links'] ol {
-  text-align: left;
+  padding-left: 1.5em;
 }
 .link-status {
   display: inline-block;

@@ -1,9 +1,12 @@
 import './style.css';
-import { analysisKey, type Analysis } from '@/lib/analysis';
+import { ANALYSIS_SCOPES, analysisKey, LINK_COUNTS_PORT, type RunSettings, type Analysis, type AnalysisScope, type LinkCounts, type RunState } from '@/lib/analysis';
+import { SHOW_DEV_METRICS } from '@/lib/devFlags';
+import { ALGORITHM_ABOUT, DEFAULT_L0_ALGORITHM, DEFAULT_L1_ALGORITHM, L0_ALGORITHMS, L1_ALGORITHMS } from '@/lib/metrics';
 import type { LinkDiff } from '@/lib/linkDiff';
-import type { Image } from '@/lib/parse/extract';
-import type { DifferMetrics } from '@/lib/metrics';
 import type { Snapshot } from '@/lib/wayback';
+import { LOOKUP_INTERVAL_MS } from '@/lib/waybackRateLimit';
+import { estimateText, roughDuration } from '@/lib/estimate';
+import { getAnalysis } from '@/lib/storage/storage';
 
 // each L1 link's status, shown as a badge at the start of its line (and counted in the links heading, in this order).
 // `kind` picks the badge color (see .link-status in style.css)
@@ -18,8 +21,7 @@ const STATUS_KINDS = {
   'no snapshot': 'skipped',
   'not diffed': 'skipped',
   'failed': 'error',
-  'stopped': 'stopped', // lookups stopped (e.g. Wayback rate limit) before this link finished
-  'not checked': 'stopped', // beyond the links we look up (MAX_LINKS in background.ts)
+  'stopped': 'stopped', // the user stopped the run before this link finished
 } as const;
 const STATUS_LABELS = Object.keys(STATUS_KINDS) as StatusLabel[];
 type StatusLabel = keyof typeof STATUS_KINDS;
@@ -29,134 +31,361 @@ interface LinkStatus {
   details: (string | Node)[]; // shown after the URL
 }
 
-// TODO: change extension to show results as overlay rather than through extension popup
+// the popup is just the analysis controls; results will be shown on the page itself (overlay).
+// with SHOW_DEV_METRICS on, the dev metrics are shown underneath the controls
 const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `
   <h1>RefDelta</h1>
-  <label for="snapshot-date">Compare against date (optional)</label>
-  <input id="snapshot-date" type="date">
-  <button id="analyze" type="button">Analyze this page</button>
+  <div class="controls">
+    <label for="snapshot-date">Compare against date</label>
+    <input id="snapshot-date" type="date" title="optional; leave empty for the latest snapshot">
+    <label for="l0-algorithm">Page algorithm</label>
+    <select id="l0-algorithm">${options(L0_ALGORITHMS)}</select>
+    <label for="l1-algorithm">Link algorithm</label>
+    <select id="l1-algorithm">${options(L1_ALGORITHMS)}</select>
+    <div class="toggle-row">
+      <label class="toggle-label" for="cache-links">
+        <input id="cache-links" type="checkbox">
+        <span>Cache link diff results</span>
+      </label>
+      <button class="help" type="button" aria-label="What does this do?" aria-describedby="cache-links-help">?</button>
+      <span id="cache-links-help" class="help-text" role="tooltip">Saves each linked page's score, so checking the same links again within 24 hours is much faster. Saved scores are only used if this is on and the page's snapshot and link algorithm are the same.</span>
+    </div>
+  </div>
+  <details class="algorithm-about">
+    <summary>About the algorithms</summary>
+    ${algorithmAbout()}
+  </details>
+  <div class="scope" role="radiogroup" aria-label="What to analyze">
+    <label><input type="radio" name="scope" value="visible"><span>Visible<small data-estimate="visible"></small></span></label>
+    <label><input type="radio" name="scope" value="select"><span>Select<small>pick on page</small></span></label>
+    <label><input type="radio" name="scope" value="full"><span>Full page<small data-estimate="full"></small></span></label>
+  </div>
+  <p id="scope-warning" hidden></p>
+  <div class="run-buttons">
+    <button id="analyze" type="button">Start</button>
+    <button id="pause" type="button" hidden>Pause</button>
+    <button id="resume" type="button" hidden>Resume</button>
+    <button id="stop" type="button" hidden>Stop</button>
+  </div>
+  <p id="progress" hidden></p>
   <div id="output"></div>
 `;
 
 const output = document.querySelector<HTMLDivElement>('#output')!;
 const dateInput = document.querySelector<HTMLInputElement>('#snapshot-date')!;
+const l0Select = document.querySelector<HTMLSelectElement>('#l0-algorithm')!;
+const l1Select = document.querySelector<HTMLSelectElement>('#l1-algorithm')!;
+l0Select.value = DEFAULT_L0_ALGORITHM;
+l1Select.value = DEFAULT_L1_ALGORITHM;
+const startButton = document.querySelector<HTMLButtonElement>('#analyze')!; // id kept: benchmark/playwright.ts clicks it
+const pauseButton = document.querySelector<HTMLButtonElement>('#pause')!;
+const resumeButton = document.querySelector<HTMLButtonElement>('#resume')!;
+const stopButton = document.querySelector<HTMLButtonElement>('#stop')!;
+const scopeInputs = [...document.querySelectorAll<HTMLInputElement>('input[name="scope"]')];
+const progress = document.querySelector<HTMLParagraphElement>('#progress')!;
+const cacheLinksCheckbox = document.querySelector<HTMLInputElement>('#cache-links')!;
+
+// one <option> per algorithm name
+function options(names: string[]): string {
+  return names.map((name) => `<option value="${name}">${name}</option>`).join('');
+}
+
+// one entry per algorithm: its name, what it does, what it's best for, and its main weakness (from each differ's `about`)
+function algorithmAbout(): string {
+  return ALGORITHM_ABOUT.map(
+    ({ name, summary, bestFor, watchOut }) => `
+      <section>
+        <h2>${name}</h2>
+        <p>${summary}</p>
+        <p><b>Best for:</b> ${bestFor}</p>
+        <p><b>Watch out:</b> ${watchOut}</p>
+      </section>`,
+  ).join('');
+}
 
 // display of results in popup is a TEMPORARY feature
-// background script does the work and saves results to storage.session -> closing the popup doesn't stop analysis
-// TEMPORARY: using storage.session for now;
-// TODO: replace/complement with IndexedDB
-const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-const tabId = tab!.id!;
+// background script does the work and saves results to IndexedDB -> closing the popup doesn't stop analysis
+
+// Check if tab ID is provided in URL (for programmatic access, e.g. from benchmark)
+const urlParams = new URLSearchParams(window.location.search);
+const tabIdFromUrl = urlParams.get('tab');
+let tabId: number;
+if (tabIdFromUrl) {
+  tabId = parseInt(tabIdFromUrl, 10);
+} else {
+  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+  tabId = tab!.id!;
+}
 const key = analysisKey(tabId);
 
+// which part of the page to analyze: the last one picked (default: what's on screen)
+const SCOPE_KEY = 'popupScope'; // storage.local: a popup convenience only, not part of any results
+const savedScope = (await browser.storage.local.get(SCOPE_KEY))[SCOPE_KEY] as AnalysisScope | undefined;
+setScope(savedScope && ANALYSIS_SCOPES.includes(savedScope) ? savedScope : 'visible');
+
+// Load saved link cache preference (kept until the browser closes)
+const CACHE_LINKS_KEY = 'popupCacheLinkResults'; // storage.session: only remembers the checkbox; its value is sent with each run
+cacheLinksCheckbox.checked = (await browser.storage.session.get(CACHE_LINKS_KEY))[CACHE_LINKS_KEY] === true;
+
+// Save link cache preference when toggled
+cacheLinksCheckbox.addEventListener('change', () => {
+  browser.storage.session.set({ [CACHE_LINKS_KEY]: cacheLinksCheckbox.checked });
+});
+
+const scopeWarning = document.querySelector<HTMLParagraphElement>('#scope-warning')!;
+let linkCounts: LinkCounts | undefined; // filled in once the page answers (below)
+const LONG_RUN_MS = 2 * 60 * 1000; // warn before a full-page run longer than this
+let isRunActive = false; // set by renderRunControls; the warning is only for starting a run
+let resumeTimer: ReturnType<typeof setTimeout> | undefined; // re-renders when Resume becomes available (set by renderRunControls)
+
 // show any results from an earlier run of the same page on this tab
-const stored = await browser.storage.session.get(key);
-render(stored[key] as Analysis | undefined);
+const stored = await getAnalysis(tabId);
+render(stored);
 
-// re-render whenever the background script re-saves progress
-browser.storage.session.onChanged.addListener((changes) => {
-  if (changes[key]) render(changes[key].newValue as Analysis | undefined);
+// Poll IndexedDB for updates (since IndexedDB doesn't have a native change listener)
+// The background script updates IndexedDB frequently, so we poll every 500ms when popup is open
+let pollInterval: number | null = setInterval(async () => {
+  const analysis = await getAnalysis(tabId);
+  render(analysis);
+}, 500);
+
+// Stop polling when popup closes
+window.addEventListener('unload', () => {
+  if (pollInterval !== null) {
+    clearInterval(pollInterval);
+    pollInterval = null;
+  }
 });
 
-document.querySelector<HTMLButtonElement>('#analyze')!.addEventListener('click', () => {
+for (const input of scopeInputs) {
+  input.addEventListener('change', () => {
+    browser.storage.local.set({ [SCOPE_KEY]: selectedScope() });
+    renderScopeWarning();
+    renderStartLabel();
+  });
+}
+
+// each scope's link count + estimated time, kept up to date while the popup is open (the page re-sends the counts as
+// it's scrolled; see watchLinkCounts in entrypoints/content/scope.ts). the connection closes with the popup.
+// on pages without our content script (e.g. browser pages) nothing answers, so the estimates stay blank
+const countsPort = browser.tabs.connect(tabId, { name: LINK_COUNTS_PORT });
+countsPort.onMessage.addListener((counts: LinkCounts) => {
+  linkCounts = counts;
+  for (const scope of ['visible', 'full'] as const) {
+    document.querySelector<HTMLElement>(`[data-estimate="${scope}"]`)!.textContent = estimateText(counts[scope]);
+  }
+  renderScopeWarning();
+});
+countsPort.onDisconnect.addListener(() => void browser.runtime.lastError); // no content script: leave estimates blank
+
+
+// warn before a long full-page run (it can still be paused or stopped)
+function renderScopeWarning() {
+  const ms = linkCounts && !isRunActive && selectedScope() === 'full' ? linkCounts.full * LOOKUP_INTERVAL_MS : 0;
+  scopeWarning.hidden = ms <= LONG_RUN_MS;
+  scopeWarning.textContent = `Checking every link will take about ${roughDuration(ms)}. You can pause or stop anytime.`;
+}
+
+function selectedScope(): AnalysisScope {
+  return (scopeInputs.find((input) => input.checked)?.value ?? 'visible') as AnalysisScope;
+}
+
+function setScope(scope: AnalysisScope) {
+  for (const input of scopeInputs) input.checked = input.value === scope;
+}
+
+startButton.addEventListener('click', async () => {
+  const settings: RunSettings = {
+    date: dateInput.value || undefined,
+    l0Algorithm: l0Select.value,
+    l1Algorithm: l1Select.value,
+    cacheLinkResults: cacheLinksCheckbox.checked,
+  };
+  if (selectedScope() === 'select') {
+    // picking happens on the page, which the popup would cover (and clicking the page closes it anyway): hand the
+    // settings to the page's picker and close. the run starts once the selection is confirmed there
+    try {
+      await browser.tabs.sendMessage(tabId, { type: 'start-picking', settings });
+      window.close();
+    } catch {
+      output.textContent = "Can't pick blocks on this page (try reloading it).";
+    }
+    return;
+  }
   output.textContent = 'Analyzing...';
-  browser.runtime.sendMessage({ type: 'analyze-tab', tabId, date: dateInput.value || undefined });
+  browser.runtime.sendMessage({ type: 'analyze-tab', tabId, scope: selectedScope(), ...settings });
 });
+
+// Select doesn't start a run right away: the button picks blocks first
+function renderStartLabel() {
+  startButton.textContent = selectedScope() === 'select' ? 'Pick blocks' : 'Start';
+}
+renderStartLabel();
+
+// the background saves the new runState right away, and render() swaps the buttons when it arrives
+pauseButton.addEventListener('click', () => browser.runtime.sendMessage({ type: 'pause-tab', tabId }));
+resumeButton.addEventListener('click', () => browser.runtime.sendMessage({ type: 'resume-tab', tabId }));
+stopButton.addEventListener('click', () => browser.runtime.sendMessage({ type: 'stop-tab', tabId }));
+
+// buttons follow the SAVED run state (not anything local to the popup), so reopening the popup mid-run shows the right ones:
+//   no run / done / stopped: Start; running: Pause + Stop; paused: Resume + Stop
+// after a Wayback rate limit, Resume is disabled until the block is over (the background checks this too)
+// the date + algorithm selects are locked during a run, so they always match what's running
+function renderRunControls(analysis: Analysis | undefined) {
+  const runState: RunState | undefined = analysis?.runState;
+  const active = runState === 'running' || runState === 'paused';
+  startButton.hidden = active;
+  pauseButton.hidden = runState !== 'running';
+  resumeButton.hidden = runState !== 'paused';
+  stopButton.hidden = !active;
+  const waitMs = (analysis?.rateLimitedUntil ?? 0) - Date.now();
+  resumeButton.disabled = waitMs > 0;
+  clearTimeout(resumeTimer);
+  if (waitMs > 0) {
+    resumeTimer = setTimeout(() => {
+      renderRunControls(analysis);
+      renderProgress(analysis);
+    }, waitMs + 100); // a bit late, so the time has definitely passed
+  }
+  for (const input of [dateInput, l0Select, l1Select, cacheLinksCheckbox, ...scopeInputs]) input.disabled = active;
+  isRunActive = active;
+}
+
+// L1 progress, e.g. "38/50 links · ~30 s left".
+// shown whenever there are links to check, with or without SHOW_DEV_METRICS (and during a rate-limit pause, which can
+// also happen before the links, on the page's own snapshot)
+function renderProgress(analysis: Analysis | undefined) {
+  const links = analysis?.linksToLookUp;
+  const rateLimit = analysis?.rateLimitedUntil ? rateLimitText(analysis.rateLimitedUntil) : undefined;
+  progress.hidden = !links && !rateLimit;
+  if (!analysis) return;
+  if (!links) {
+    progress.textContent = rateLimit ?? '';
+    return;
+  }
+  const { linkPhases = {}, linkLookups = {}, linkDiffs = {} } = analysis;
+
+  // a link is finished once it has a diff result, or its lookup failed (then it's never diffed)
+  const finished = links.filter((link) => linkDiffs[link] || 'error' in (linkLookups[link] ?? {})).length;
+  let text = `${finished}/${links.length} links`;
+
+  if (rateLimit) text += ` · ${rateLimit}`;
+  else if (analysis.runState === 'paused') text += ' · paused';
+  else if (analysis.runState === 'running') {
+    // each link waits for one lookup slot (24/min), which is the bottleneck; the rest (live fetch, snapshot download
+    // at ~456/min, diffing) mostly overlaps with later lookups. optimistic: other tabs' lookups share the same clock
+    const notStarted = links.filter((link) => !linkPhases[link]).length;
+    text += notStarted > 0 ? `, ~${roughDuration(notStarted * LOOKUP_INTERVAL_MS)} left` : ' · finishing…';
+  }
+  progress.textContent = text;
+}
+
+// why the run paused itself, and when it can be resumed
+function rateLimitText(until: number): string {
+  if (Date.now() >= until) return 'paused by the Wayback rate limit; ready to resume';
+  const time = new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  return `paused: Wayback rate limit reached. You can resume at ${time}`;
+}
 
 function render(analysis: Analysis | undefined) {
+  renderRunControls(analysis);
+  renderProgress(analysis);
   if (!analysis) return; // not analyzed yet
   // Don't overwrite a date while the user is editing it as background progress re-renders.
   if (document.activeElement !== dateInput) dateInput.value = analysis.requestedDate ?? '';
+  // show which differs the shown results came from
+  if (analysis.l0Algorithm && document.activeElement !== l0Select) l0Select.value = analysis.l0Algorithm;
+  if (analysis.l1Algorithm && document.activeElement !== l1Select) l1Select.value = analysis.l1Algorithm;
+  if (analysis.scope) setScope(analysis.scope);
+  renderScopeWarning();
+  renderStartLabel();
   if (analysis.error) {
     output.textContent = analysis.error;
     return;
   }
-  const livePage = analysis.livePage!;
-  const title = document.createElement('p');
-  title.textContent = livePage.title;
+  // everything below is dev-only output (results will move to the overlay)
+  if (!SHOW_DEV_METRICS) {
+    output.replaceChildren();
+    return;
+  }
+  if (!analysis.livePage) {
+    output.textContent = 'Analyzing...'; // run started; live page not parsed yet
+    return;
+  }
+  // re-renders on every saved result, so remember which <details> were expanded
+  const open = new Set([...output.querySelectorAll<HTMLDetailsElement>('details[open]')].map((d) => d.dataset.key));
+  output.replaceChildren(devMetricsBox(analysis, analysis.livePage.links, open));
+}
 
-  // re-renders on every saved result, so remember which lists were expanded
-  const open = new Set(
-    [...output.querySelectorAll<HTMLDetailsElement>('details[open]')].map((d) => d.dataset.key),
-  );
+// DEV ONLY (SHOW_DEV_METRICS): overall metrics for the run, as one table of grouped rows
+// (time per step, the L0 differ's stats, L1 totals), then the collapsible per-link list.
+// per-link metrics will move next to each link's badge in the overlay
+function devMetricsBox(analysis: Analysis, links: string[], open: Set<string | undefined>): HTMLElement {
+  const { times = {}, totalDurationMs, linkDiffs = {} } = analysis;
+  const box = document.createElement('section');
+  box.className = 'dev-metrics';
+  const table = document.createElement('table');
 
-  // links heading: how many links have each status, e.g. "50 links: 12 diffed · 2 link rot · 30 waiting: lookup"
-  const statuses = livePage.links.map((link) => linkStatus(link, analysis));
+  addGroup(table, 'Snapshot', [['L0 snapshot', snapshotText(analysis)]]);
+
+  // wall-clock time of each step (see Times in lib/analysis.ts); "–" = not done yet
+  addGroup(table, 'Time', [
+    ['total', ms(times.total)],
+    ['live page parse', ms(times.page)],
+    ['snapshot lookup', ms(times.snapshotLookup)],
+    ['snapshot download', ms(times.snapshotDownload)], // incl. waiting for a rate-limit slot
+    ['L0 diff', ms(times.differs)],
+    ['L1 stage', ms(times.linkLookups)], // first L1 lookup started -> latest lookup/diff finished, incl. waits
+  ]);
+
+  addGroup(table, `L0 · ${analysis.l0Algorithm ?? '?'}`, l0Rows(analysis));
+
+  // L1 totals: links by status, then time per link (diffed links only, since others skip the download + compute)
+  const statuses = links.map((link) => linkStatus(link, analysis));
   const counts = STATUS_LABELS.map((label) => [label, statuses.filter((s) => s.label === label).length] as const)
     .filter(([, n]) => n > 0)
     .map(([label, n]) => `${n} ${label.toLowerCase()}`);
-  const linksLabel = `${livePage.links.length} links${counts.length ? `: ${counts.join(' · ')}` : ''}`;
+  const diffed = Object.values(linkDiffs).filter((d) => 'metrics' in d);
+  const computeTotal = diffed.reduce((sum, d) => sum + computeMs(d), 0);
+  const l1Rows: Row[] = [
+    ['links', `${links.length}${counts.length ? `: ${counts.join(' · ')}` : ''}`],
+    // each lookup's own response time, added up (lookups overlap, so this isn't time waited)
+    ['lookups (summed)', ms(totalDurationMs)],
+    // network time varies run to run, so compute is the number to compare L1 differs with
+    ['compute (summed)', ms(computeTotal)],
+    ['avg per diffed link', diffed.length
+      ? `${duration(diffed.reduce((sum, d) => sum + d.durationMs, 0) / diffed.length)} total · ${duration(computeTotal / diffed.length)} compute`
+      : '–'],
+  ];
+  addGroup(table, `L1 · ${analysis.l1Algorithm ?? '?'}`, l1Rows);
 
-  output.replaceChildren(
-    title,
-    snapshotLine(analysis),
-    timesSection(analysis),
-    metricsSection(analysis, open), // stats from running each differ on the snapshot vs the live page
-    expandableList('links', linksLabel, livePage.links.map((link, i) => linkItem(link, statuses[i]!)), open),
-    expandableList(
-      'malformed',
-      `${livePage.malformed.length} malformed`,
-      livePage.malformed.map((href) => [href]), // show malformed hrefs as plain text
-      open,
-    ),
-    // TEMPORARY: parser output, for testing extraction + boilerplate removal (see lib/parse/)
-    expandableList('blocks', `${livePage.blocks.length} content blocks`, livePage.blocks.map((b) => [b]), open),
-    expandableList('images', `${livePage.images.length} images`, livePage.images.map(imageItem), open),
-    expandableList(
-      'boilerplate-blocks',
-      `${livePage.boilerplate.blocks.length} boilerplate blocks (removed)`,
-      livePage.boilerplate.blocks.map((b) => [b]),
-      open,
-    ),
-    expandableList(
-      'boilerplate-links',
-      `${livePage.boilerplate.links.length} boilerplate links (removed)`,
-      livePage.boilerplate.links.map((link) => [plainLink(link)]),
-      open,
-    ),
-    expandableList(
-      'boilerplate-images',
-      `${livePage.boilerplate.images.length} boilerplate images (removed)`,
-      livePage.boilerplate.images.map(imageItem),
-      open,
-    ),
+  box.append(
+    table,
+    expandableList('links', `${links.length} links`, links.map((link, i) => linkItem(link, statuses[i]!)), open),
   );
-  if (analysis.linkLookupsStopped) {
-    const stopped = document.createElement('p');
-    stopped.textContent = `Link lookups stopped: ${analysis.linkLookupsStopped}`;
-    output.append(stopped);
+  return box;
+}
+
+// one row of the dev metrics table: a name, then its value
+type Row = [string, string | Node];
+
+// a heading row spanning both columns, then one row per [name, value]
+function addGroup(table: HTMLTableElement, heading: string, rows: Row[]) {
+  const th = document.createElement('th');
+  th.colSpan = 2;
+  th.textContent = heading;
+  table.insertRow().append(th);
+  for (const [name, value] of rows) {
+    const row = table.insertRow();
+    row.insertCell().textContent = name;
+    row.insertCell().append(value);
   }
 }
 
-// TEMPORARY: wall-clock time of each step so far (see Times in lib/analysis.ts), one row per step; "-" = not done yet
-function timesSection({ times = {}, totalDurationMs, linkDiffs = {} }: Analysis): HTMLElement {
-  const linkComputeMs = Object.values(linkDiffs).reduce((sum, d) => sum + computeMs(d), 0);
-  const steps: [string, number | undefined, string][] = [
-    ['total', times.total, 'since clicking Analyze'],
-    ['page', times.page, 'reading + parsing the live page'],
-    ['snapshot lookup', times.snapshotLookup, "asking Wayback if this page has a snapshot (and when it's from)"],
-    ['snapshot download', times.snapshotDownload, "downloading the snapshot's HTML, incl. waiting for a rate-limit slot"],
-    ['differs', times.differs, "running every differ for this page on snapshot vs live (breakdown below)"],
-    ['link lookups + diffs', times.linkLookups, 'first L1 lookup started -> latest lookup/diff finished, incl. the waits between them'],
-    // each lookup's own time, added up: skips the waits between them, so it's less than "link lookups"
-    ['sum of per-link times', totalDurationMs, "each link's own response time, added up (not counting waits)"],
-    // leaves out network time (which varies run to run), so it's the number to compare L1 differs with
-    ['L1 diff computing', linkComputeMs, 'parse + similarity for every L1 link and L1 differ, added up'],
-  ];
-  const section = document.createElement('div');
-  section.className = 'times';
-  const heading = document.createElement('h3');
-  heading.textContent = 'Time';
-  const table = document.createElement('table');
-  for (const [name, ms, description] of steps) {
-    const row = table.insertRow();
-    row.insertCell().textContent = name;
-    row.insertCell().textContent = ms === undefined ? '-' : duration(ms);
-    row.insertCell().textContent = description;
-  }
-  section.append(heading, table);
-  return section;
+// a duration, or "–" if that step isn't done yet
+function ms(value: number | undefined): string {
+  return value === undefined ? '–' : duration(value);
 }
 
 // every time shown in the popup: ms under 1s, s from 1s up
@@ -181,9 +410,12 @@ function linkItem(link: string, { label, details }: LinkStatus): (string | Node)
 
 // a link's status: its result if it has one, otherwise the step it's on (see LinkPhase in lib/analysis.ts)
 function linkStatus(link: string, analysis: Analysis): LinkStatus {
-  const { linkPhases = {}, linkLookups = {}, linkDiffs = {}, linkLookupsStopped: stopped } = analysis;
-  if (!analysis.linksToLookUp?.includes(link)) {
-    return { label: 'not checked', details: [`only the first ${analysis.linksToLookUp?.length ?? 0} links are checked`] };
+  const { linkPhases = {}, linkLookups = {}, linkDiffs = {} } = analysis;
+  // links that never got a result because the user stopped the run
+  const stopped = analysis.runState === 'stopped';
+  // L1 lookups only start after the page's own snapshot lookup + diff
+  if (!analysis.linksToLookUp) {
+    return { label: 'waiting: lookup', details: ["waiting for the page's own snapshot + diff to finish first"] };
   }
 
   const phase = linkPhases[link];
@@ -228,87 +460,22 @@ function linkStatus(link: string, analysis: Analysis): LinkStatus {
   return withFound('diffed', `${results.join(' · ')}${redirect} (${duration(diff.durationMs)} total, ${duration(computeMs(diff))} computing)`);
 }
 
-// one image in the list: its URL, then its alt text (if any)
-function imageItem({ src, alt }: Image): (string | Node)[] {
-  return alt ? [plainLink(src), ` — "${alt}"`] : [plainLink(src)];
-}
-
-// TEMPORARY: differ metrics (each differ run on snapshot vs live page): a table of stats, then a collapsible preview of each algorithm's diff
-function metricsSection(analysis: Analysis, open: Set<string | undefined>): HTMLElement {
-  const section = document.createElement('div');
-  section.className = 'differ-metrics';
-  const heading = document.createElement('h3');
-  heading.textContent = 'Differ metrics: snapshot vs live page';
-  section.append(heading);
-
-  // nothing to show yet (or ever, if there's no snapshot)
+// the L0 differ's stats (usually one differ; a benchmark config can run several), or why there aren't any (yet)
+function l0Rows(analysis: Analysis): Row[] {
   if (!analysis.snapshot) {
-    section.append(analysis.snapshot === null || analysis.snapshotError ? 'No snapshot to compare against' : 'Waiting for snapshot...');
-    return section;
+    return [['status', analysis.snapshot === null || analysis.snapshotError ? 'no snapshot to compare against' : 'waiting for snapshot…']];
   }
-  if (analysis.metricsError) {
-    section.append(`Differ metrics failed: ${analysis.metricsError}`);
-    return section;
-  }
-  if (!analysis.differMetrics) {
-    section.append('Fetching snapshot + diffing...');
-    return section;
-  }
-
-  // differs that ran without errors
-  const ok = analysis.differMetrics.filter((r): r is Extract<DifferMetrics, { timings: unknown }> => !('error' in r));
-
-  // one row per differ
-  const table = document.createElement('table');
-  table.innerHTML = '<tr><th>algorithm</th><th>parse</th><th>diff</th><th>similarity time</th><th>diff size</th><th>similarity</th><th>label (placeholder thresholds)</th></tr>';
-  for (const r of analysis.differMetrics) {
-    const row = table.insertRow();
-    row.insertCell().textContent = r.algorithm;
-    if ('error' in r) { // differ threw: show the error across the rest of the row
-      const cell = row.insertCell();
-      cell.colSpan = 6;
-      cell.textContent = `error: ${r.error}`;
-      continue;
-    }
-    for (const ms of [r.timings.parseMs, r.timings.diffMs, r.timings.similarityMs]) {
-      row.insertCell().textContent = duration(ms);
-    }
-    row.insertCell().textContent = `${(r.sizeBytes / 1024).toFixed(1)} KB`;
-    row.insertCell().textContent = `${(r.similarity * 100).toFixed(1)}%`;
-    row.insertCell().textContent = r.label;
-  }
-  section.append(table);
-
-  // one collapsible diff preview per differ: inserted text green, deleted red, unchanged dimmed (see style.css)
-  for (const r of ok) {
-    const { preview } = r;
-    // nothing to expand (e.g. the differ has no preview()); "0 changed runs" would wrongly suggest nothing changed
-    if (!preview.length) {
-      const note = document.createElement('p');
-      note.textContent = `${r.algorithm}: no preview`;
-      section.append(note);
-      continue;
-    }
-    const key = `preview-${r.algorithm}`; // keeps it expanded across re-renders, like expandableList
-    const changed = preview.filter((p) => p.op !== 'equal').length;
-    const details = document.createElement('details');
-    details.dataset.key = key;
-    details.open = open.has(key);
-    const summary = document.createElement('summary');
-    summary.textContent = `${r.algorithm}: ${changed} changed runs`;
-    const body = document.createElement('div');
-    body.className = 'diff-preview';
-    // each run of equal/inserted/deleted tokens becomes a span styled by its op
-    for (const { op, text } of preview) {
-      const span = document.createElement('span');
-      span.className = op;
-      span.textContent = text + ' ';
-      body.append(span);
-    }
-    details.append(summary, body);
-    section.append(details);
-  }
-  return section;
+  if (analysis.metricsError) return [['error', analysis.metricsError]];
+  if (!analysis.differMetrics) return [['status', 'downloading snapshot + diffing…']];
+  return analysis.differMetrics.flatMap((r): Row[] => {
+    const name = (row: string) => (analysis.differMetrics!.length > 1 ? `${r.algorithm}: ${row}` : row);
+    if ('error' in r) return [[name('error'), r.error]];
+    return [
+      [name('parse · diff · similarity'), `${duration(r.timings.parseMs)} · ${duration(r.timings.diffMs)} · ${duration(r.timings.similarityMs)}`],
+      [name('diff size'), `${(r.sizeBytes / 1024).toFixed(1)} KB`],
+      [name('similarity'), `${(r.similarity * 100).toFixed(1)}% (${r.label}; placeholder thresholds)`],
+    ];
+  });
 }
 
 // a link that opens in a new tab, showing its URL
@@ -320,17 +487,18 @@ function plainLink(link: string): HTMLAnchorElement {
   return a;
 }
 
-function snapshotLine({ snapshot, snapshotError, requestedDate }: Analysis): HTMLParagraphElement {
-  const el = document.createElement('p');
+// the L0 snapshot's date (linked) + status, or why there isn't one (yet)
+function snapshotText({ snapshot, snapshotError, requestedDate }: Analysis): HTMLSpanElement {
+  const el = document.createElement('span');
   if (snapshotError) {
-    el.textContent = `Snapshot lookup failed: ${snapshotError}`;
+    el.textContent = `lookup failed: ${snapshotError}`;
   } else if (snapshot === undefined) {
-    el.textContent = 'Looking up Wayback snapshot...';
+    el.textContent = 'looking up…';
   } else if (snapshot === null) {
-    el.textContent = requestedDate ? `No Wayback snapshot found near ${requestedDate}` : 'No Wayback snapshot found';
+    el.textContent = requestedDate ? `none found near ${requestedDate}` : 'none found';
   } else {
     el.append(
-      requestedDate ? `Snapshot closest to ${requestedDate}: ` : 'Latest snapshot: ',
+      requestedDate ? `closest to ${requestedDate}: ` : 'latest: ',
       snapshotLink(snapshot),
       ` (${statusLabel(snapshot.statusCode)})`,
     );

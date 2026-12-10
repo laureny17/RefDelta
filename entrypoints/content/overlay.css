@@ -1,0 +1,241 @@
+/* the overlay drawn on top of the analyzed page: L1 link highlights + their hover details (see highlights.ts) and
+   L0 change highlights (see changes.ts), incl. removed text put into the page.
+   injected through the manifest, so page Content Security Policies can't block it. only matches our own
+   refdelta-* elements, so it doesn't change any page. `all: initial` + !important keep the page's CSS out */
+
+refdelta-overlay,
+refdelta-mark,
+refdelta-badge,
+refdelta-change,
+refdelta-removed,
+refdelta-removed-mark,
+refdelta-tooltip,
+refdelta-tooltip-title,
+refdelta-tooltip-line,
+refdelta-pick-box,
+refdelta-pick-bar,
+refdelta-pick-text,
+refdelta-pick-summary,
+refdelta-pick-hint,
+refdelta-button {
+  all: initial !important;
+}
+
+/* a 0x0 layer at the top-left of the page; everything in it is positioned in page coordinates */
+refdelta-overlay {
+  position: absolute !important;
+  top: 0 !important;
+  left: 0 !important;
+  z-index: 2147483647 !important;
+  pointer-events: none !important; /* clicks + hovers go through to the page (hover details come from the links) */
+}
+
+/* an L1 link: a dashed border around the whole link + a round badge with a link icon at its top-right corner, both
+   in the link's color. scored links get --refdelta-color inline, from the similarity (red -> green; see
+   spectrumColor in highlights.ts); the rest are colored by kind below */
+refdelta-mark,
+refdelta-badge {
+  --refdelta-color: #818b98;
+}
+refdelta-mark {
+  position: absolute !important;
+  box-sizing: border-box !important;
+  border: 2px dashed var(--refdelta-color) !important;
+  border-radius: 4px !important;
+  /* must be set again here (`all: initial` resets it): without it, marks sit on top of the links and block
+     clicks + hovers */
+  pointer-events: none !important;
+}
+refdelta-badge {
+  position: absolute !important;
+  box-sizing: border-box !important;
+  width: 14px !important; /* BADGE_SIZE in highlights.ts */
+  height: 14px !important;
+  border-radius: 50% !important;
+  background-color: var(--refdelta-color) !important;
+  box-shadow: 0 0 0 1.5px #ffffff !important; /* separates it from whatever is behind it */
+  pointer-events: none !important; /* see refdelta-mark */
+}
+/* the link icon: a white chain link, drawn with a mask so page CSS can't restyle it */
+refdelta-badge::before {
+  content: '' !important;
+  position: absolute !important;
+  inset: 2.5px !important;
+  background-color: #ffffff !important;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7'/%3E%3Cpath d='M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7'/%3E%3C/svg%3E") center / contain no-repeat !important;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7'/%3E%3Cpath d='M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7'/%3E%3C/svg%3E") center / contain no-repeat !important;
+}
+refdelta-mark[data-kind='rot'],
+refdelta-badge[data-kind='rot'] {
+  --refdelta-color: hsl(0, 80%, 45%);
+}
+refdelta-mark[data-kind='skipped'],
+refdelta-badge[data-kind='skipped'],
+refdelta-mark[data-kind='failed'],
+refdelta-badge[data-kind='failed'] {
+  --refdelta-color: #818b98;
+}
+refdelta-mark[data-kind='pending'],
+refdelta-badge[data-kind='pending'] {
+  --refdelta-color: #b8bfc7;
+}
+refdelta-mark[data-kind='stopped'],
+refdelta-badge[data-kind='stopped'] {
+  --refdelta-color: #b8bfc7;
+  opacity: 0.5 !important;
+}
+
+/* L0 changes (see changes.ts): a green highlight over each line of added text (in the overlay layer). L1 links use
+   borders + badges instead, so the two don't get mixed up */
+refdelta-change {
+  position: absolute !important;
+  box-sizing: border-box !important;
+  pointer-events: none !important; /* see refdelta-mark */
+  background-color: rgba(46, 160, 67, 0.3) !important;
+  border-radius: 2px !important;
+}
+
+/* L0 changes: removed text, struck through, put into the page where it used to be. it's part of the page's text, so
+   it takes the page's font (`all: initial` above reset everything) */
+refdelta-removed {
+  display: inline !important;
+  font: inherit !important;
+  letter-spacing: inherit !important;
+  margin: 0 0.25em !important;
+  padding: 0 0.15em !important;
+  border-radius: 2px !important;
+  color: #b31d28 !important;
+  background-color: rgba(248, 81, 73, 0.15) !important;
+  text-decoration: line-through !important;
+  cursor: help !important; /* hover for the whole removed text */
+}
+
+/* L0 changes: removed text outside running text (menus, cards, ...; see TEXT_BLOCKS in changes.ts), as a small
+   marker in the overlay instead, so it can't break the page's layout. hover for the removed text */
+refdelta-removed-mark {
+  position: absolute !important;
+  box-sizing: border-box !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  border-radius: 3px !important;
+  background-color: #cf222e !important;
+  color: #ffffff !important;
+  font: 700 12px/1 system-ui, -apple-system, 'Segoe UI', sans-serif !important;
+  pointer-events: auto !important; /* hoverable */
+  cursor: help !important;
+}
+
+/* a hovered link's details */
+refdelta-tooltip {
+  position: absolute !important;
+  pointer-events: none !important; /* see refdelta-mark */
+  width: max-content !important; /* else it shrinks to the 0-wide layer */
+  max-width: 320px !important;
+  padding: 6px 8px !important;
+  border-radius: 6px !important;
+  background: #1f2328 !important;
+  color: #f0f6fc !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25) !important;
+  font: 12px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif !important;
+}
+/* `all: initial` stops these from inheriting the tooltip's font + color, so set them again */
+refdelta-tooltip-title,
+refdelta-tooltip-line {
+  font: inherit !important;
+  color: inherit !important;
+}
+refdelta-tooltip-title {
+  display: block !important;
+  font-weight: 600 !important;
+}
+refdelta-tooltip-line {
+  display: block !important;
+  color: #9198a1 !important;
+  overflow-wrap: anywhere !important;
+}
+
+/* --- block picker (Select scope; see picker.ts) --- */
+
+/* outline of the block under the cursor (dashed) or of a picked block (solid) */
+refdelta-pick-box {
+  position: absolute !important;
+  box-sizing: border-box !important;
+  border: 2px dashed #0969da !important;
+  border-radius: 4px !important;
+  background: rgba(9, 105, 218, 0.06) !important;
+  pointer-events: none !important; /* see refdelta-mark */
+}
+refdelta-pick-box[data-state='selected'] {
+  border-style: solid !important;
+  background: rgba(9, 105, 218, 0.12) !important;
+}
+
+/* bottom bar while picking: selection summary + hint, Analyze / Cancel */
+refdelta-pick-bar {
+  position: fixed !important;
+  left: 50% !important;
+  bottom: 16px !important;
+  transform: translateX(-50%) !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 12px !important;
+  max-width: calc(100vw - 32px) !important;
+  box-sizing: border-box !important;
+  padding: 8px 8px 8px 14px !important;
+  border-radius: 8px !important;
+  background: #1f2328 !important;
+  color: #f0f6fc !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25) !important;
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif !important;
+  pointer-events: auto !important;
+}
+refdelta-pick-text {
+  display: block !important;
+  font: inherit !important;
+  color: inherit !important;
+}
+refdelta-pick-summary,
+refdelta-pick-hint {
+  display: block !important;
+  font: inherit !important;
+  color: inherit !important;
+  white-space: nowrap !important;
+}
+refdelta-pick-summary {
+  font-weight: 600 !important;
+}
+refdelta-pick-hint {
+  font-size: 12px !important;
+  color: #9198a1 !important;
+}
+refdelta-button {
+  display: inline-block !important;
+  padding: 5px 12px !important;
+  border-radius: 6px !important;
+  font: 600 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif !important;
+  cursor: pointer !important;
+  white-space: nowrap !important;
+}
+refdelta-button[data-variant='primary'] {
+  background: #1f883d !important;
+  color: #ffffff !important;
+}
+refdelta-button[data-variant='secondary'] {
+  background: #3d444d !important;
+  color: #f0f6fc !important;
+}
+refdelta-button[data-disabled] {
+  opacity: 0.4 !important;
+  cursor: default !important;
+}
+refdelta-button:focus-visible {
+  outline: 2px solid #4493f8 !important;
+  outline-offset: 2px !important;
+}
+
+/* `all: initial` would otherwise override the hidden attribute */
+refdelta-pick-box[hidden],
+refdelta-tooltip[hidden] {
+  display: none !important;
+}

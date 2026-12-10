@@ -13,7 +13,8 @@
 //   - Internet Archive guidance/developer best practice for automated access: https://archive.org/developers/bots.html
 //   - September 2026 announcement: https://blog.archive.org/2026/09/15/an-update-on-wayback-machine-access/
 // reportedly, continuing to send requests after a 429 can escalate to a ~1 hour IP block,
-// so we should never retry automatically after a 429
+// so we should never retry automatically after a 429: the run is paused, and the user can resume it once the block is
+// over (see pauseOnRateLimit in entrypoints/background.ts)
 //   - source: https://github.com/edgi-govdata-archiving/wayback/issues/137
 //        - 2023, Internet Archive Slack support channel response: "If 429s are ignored for more than a minute we block the
 //          IP at the firewall (no connection) for 1 hour, which is what happened to you. Subsequent 429s over a given period
@@ -32,6 +33,10 @@ const INTERVAL_MS: Record<WaybackRequestKind, number> = {
   // generic Wayback limit", so lookups may count toward it too; this keeps both kinds together under 480/min (~132ms)
   download: 60_000 / (480 - 24),
 };
+
+// time between lookups: each L1 link takes one lookup, so this sets how fast links get checked
+// (the popup uses it to estimate time left)
+export const LOOKUP_INTERVAL_MS = INTERVAL_MS.lookup;
 
 // how long to pause after a 429 if the server doesn't send a Retry-After header
 const DEFAULT_PAUSE_MS = 10 * 60 * 1000; // 10 min

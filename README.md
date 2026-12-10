@@ -1,141 +1,97 @@
-# BACKGROUND
+# RefDelta
 
-## lib/wayback.ts
+A browser extension that shows how a web page, and the pages it links to, have changed since they were archived on the Wayback Machine.
 
-- CDX lookup via findSnapshot()
-  - asks Wayback for the most recent snapshot of a URL, or the snapshot closest to a supplied timestamp; returns { timestamp, statusCode, snapshotUrl }, or null if there's no snapshot
-- Snapshot download via fetchSnapshotHtml()
-  - downloads the raw archived HTML (the id_ flag in the URL means "as originally captured", without Wayback's toolbar)
-- ^^ both requests are through waybackFetch(), defined in lib/waybackRateLimit.ts
+Open a page, click **Analyze this page**, and RefDelta:
 
-## lib/waybackRateLimit.ts: through which all Wayback requests are made
+1. compares the page to its Wayback snapshot and marks what was added and removed, right on the page, and
+2. checks every link on the page for link rot: is the linked page gone / or how much has it changed since the same point in time?
 
-- Exports waybackFetch(url, kind), which is used for running any request to the Wayback Machine
-  - kind is 'lookup' (CDX) or 'download' (snapshot HTML)
-- Runs all requests, paced for rate-limiting purposes
-  - Lookups at least 2.5s apart and downloads about 132ms apart. Several requests can be in flight at once. [source; defaults, set with Internet Archive staff, are 80% of the hard limits: CDX 30/min, downloads 600/min]
-  - On a 429 (rate-limited error), saves a “blocked until” time to prevent sending any more requests to the Wayback Machine (doing so can get our IP temporarily blocked/banned)
-- Also exports:
-  - WaybackRateLimitedError: the error thrown on a 429 and while paused, so callers can stop
-  - waitForFreeSlot(kind): used by the L1 link loop in background.ts to start one lookup per slot
-- All other functions are internal helpers
-- All Wayback lookups and snapshot downloads go through waybackFetch()
-  - Note that an L1 link that itself points to web.archive.org is currently fetched directly… this would contribute to request limits?
+**L0** = the page being analyzed. **L1** = the links on it
 
-## lib/linkDiff.ts
+## What you see
 
-- diffLink(link, snapshot): checks + diffs one L1 link (a link found on the page being analyzed)
-  - Fetches live page (not through Wayback, so not rate-limited) (raw HTML, before any JavaScript runs)
-  - Classifies result of each fetch:
-    - link rot: error status (404, 410, 500, …) or site unreachable (e.g. domain gone). Not diffed
-      - except 401 / 403 / 429 (login / bot protection / rate limit), which don't tell us whether the page is gone
-    - skipped: the live page isn't known to be gone, but can't be diffed: no snapshot, not an HTML page (e.g. PDF), or blocked (401/403/429)
-    - error: live page timed out (30s), or snapshot download failed
-    - diffed: downloads the snapshot (fetchSnapshotHtml()), then computes each strategy's L1 differ's similarity on (snapshot HTML, live HTML) via measureL1Similarities() in lib/metrics.ts; no full diff is kept; to see one, the user opens the link and clicks Analyze on that L1 page
-  - NOTE: unrelated redirects not yet handled properly (ran into issues like youtu.be redirecting to youtube being flagged as an unrelated redirect; conversely if we just hard-code a bunch of URL parking sites it might be cumbersome/not cover everything…); we could maybe use redirected + very low similarity to the snapshot as a metric for classifying whether we have redirected to a completely different site?
-- Also reports which step it's on (onPhase), for the status badges in the popup
+**On the page** (an overlay drawn on top of the page; see `entrypoints/content/`):
 
-## entrypoints/background.ts
+- **Added text** (L0) is highlighted green.
+- **Removed text** (L0) is put back where it used to be, struck through in red. Where inserting text could break the layout (menus, cards), it shows as a small red "−" marker instead. Hover either one to see the removed text.
+- **Links** (L1) get a dashed border and a link badge, colored red → green by how similar the linked page is to its snapshot. Dead links are red; links with no snapshot or that couldn't be compared are gray. Hover a link for its score, snapshot date and algorithm.
 
-- The whole pipeline, in order, run when you click Analyze (analyzeTab())
-  1. Asks the content script (entrypoints/content.ts) for the open page: parsed content (extract()) + its full HTML
-  2. CDX lookup for the page (findSnapshot()): gets the latest snapshot, or the snapshot closest to the optional date selected in the popup
-  3. Snapshot download (fetchSnapshotHtml()), then runs each strategy's L0 differ on (snapshot, live page) (measureL0Diffs() in lib/metrics.ts)
-  4. For the first MAX_LINKS (50; TODO: get rid of cap entirely) links on the page (analyzeLinks()): finds each link's snapshot closest to the actual L0 snapshot timestamp, starts one lookup per free lookup slot, and sends each successful lookup (even if it found no snapshot) through diffLink()
-- After every step, saves results to storage.session (update()) (TODO: use IndexedDB); the popup redraws whenever they change; analysis keeps going if the popup is closed
-- The shape of the saved results is Analysis in lib/analysis.ts
+**In the popup** (`entrypoints/popup/`):
 
-## entrypoints/popup/main.ts: only displays results; does no analysis
+- **Scope:** which links to check. Visible links only (the default), blocks you pick on the page, or the full page. Each option shows its link count and an estimated time.
+- **Date:** compare against the snapshot closest to a date, or the latest one.
+- **Algorithms:** which differ to use for L0 and for L1, with an "About the algorithms" section explaining each.
+- **Results:** the L0 similarity, label (unchanged / minor / major) and timings, plus each L1 link's status. A run can be paused, resumed or stopped, and keeps going if the popup is closed.
 
-## lib/parse/: the shared parser (HTML → the page's main text)
+## How it works
 
-- extract(doc, url) (extract.ts) returns the page's content: blocks (the text of each paragraph / heading / list item in the main content, in order), plus links, images, the title and the boilerplate it removed
-- Boilerplate (menus, headers, footers, sidebars, etc.) is removed by tag rules
-- Kohlschütter's classifier (kohlschutter.ts) is an extra option that's off by default
-  - Why it’s off: upon initial testing on mit.edu, it dropped short teaser blurbs under the news headlines, which are real content
-    - ^^ Haven’t done further work on this yet to figure out how to make it work better
-- parseHtml(html) (html.ts) turns an HTML string into a document extract() can read
-  - uses the linkedom library, because the browser's DOMParser doesn't exist in the background script, which is where the diff algorithms run
-- htmlToBlocks(html) (html.ts): HTML string → the page's text blocks, using parseHtml() + extract(). Text-based differs should use this
+```
+ page in the tab ──► content script: parse the page (lib/parse/)
+                          │
+                          ▼
+ background: find the L0 snapshot (Wayback CDX) ──► download it ──► L0 diff + similarity
+                          │
+                          ▼
+ for each L1 link: find its snapshot closest to the L0 snapshot's date,
+                   fetch the live page + the snapshot ──► rot? / similarity
+                          │
+                          ▼
+ results ──► popup (storage.session) + overlay on the page (messages to the tab)
+```
 
-# DIFFING ALGORITHMS
+- **Parsing** (`lib/parse/`): HTML → the page's main text as blocks (paragraphs, headings, list items), with boilerplate like menus and footers removed. The same parser runs on the live page and on snapshots, so they're compared like for like.
+- **Wayback** (`lib/wayback.ts`, `lib/waybackRateLimit.ts`): every Wayback request is paced under the Internet Archive's limits (24 lookups/min, ~456 downloads/min). On a 429 (rate limited), all requests are blocked for at least 10 minutes, since ignoring it can get the IP blocked. The run pauses itself and keeps its progress; once the wait is over, **Resume** is enabled and it continues where it left off.
+- **L1 links** (`lib/linkDiff.ts`): a link counts as **rot** if the live page returns an error (404, 410, 5xx) or can't be reached. It's **skipped** if it has no snapshot, isn't HTML, or is blocked (401 / 403 / 429). Otherwise it gets a similarity score only. To see a link's full diff, open it and analyze it as a new L0 page.
+- **Pipeline** (`entrypoints/background.ts`): runs the steps above and saves progress after each one. The saved results have the shape of `Analysis` in `lib/analysis.ts`.
 
-Each diff algorithm / differ compares two versions of a page: the snapshot (old) and the live page (new). Every differ gets the same two HTML strings and outputs:
+## Diff algorithms
 
-1. Diff: what changed, in whatever customized format suits that algorithm
-2. Similarity: a number from 0 to 1, where 1 = identical and 0 = nothing in common
+Each differ compares a snapshot to the live page and returns a diff plus a similarity from 0 (nothing in common) to 1 (identical). All of them live in `lib/diff/`.
 
-## lib/metrics.ts: where differs are called from
+| differ                    | compares        | notes                                                                                                          |
+| ------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------- |
+| `myers-block` (default) | whole blocks    | Myers' diff over paragraphs. Fast; replaced blocks are refined word by word for display                        |
+| `myers-word`            | words           | Myers' diff over every word. Finest-grained, slowest on big pages                                              |
+| `shingling-4`           | 4-word shingles | Jaccard similarity of the two pages' shingle sets. Similarity needs no diff, so it's the cheapest for L1 links |
 
-- STRATEGIES: the list of strategies; each strategy (DiffStrategy) is a pair of differs: { L0, L1 }
-  - L0: runs on the main page being analyzed; full diff + similarity
-  - L1: runs on each L1 link; similarity only (to see a link's full diff, the user should open the link and click Analyze, and this would be the L0 for the new analysis)
-  - Usually strategies would use the same algorithm for both (e.g. { L0: new MyersDiffer('word'), L1: new MyersDiffer('word') }), but they can differ (e.g. we could try Myers on the L0 page, a cheaper algorithm on L1 links)
-  - For now, every strategy in this list runs; each differ runs only once per page, even if several strategies use it (differs are told apart by name)
-    - TODO: Allow user to select the one algorithm (or multiple? idk, design decision) that they want to run
-- measureL0Diffs(snapshotHtml, liveHtml): runs each strategy's L0 differ's compare() on the L0 page (full diff + similarity, with previews)
-- measureL1Similarities(snapshotHtml, liveHtml): runs each strategy's L1 differ's similarity() on every L1 link (similarity only, no diff kept)
-  - Whether that needs a full diff internally depends on the algorithm: Myers computes one to get its similarity; Shingling + Jaccard doesn't
-- Each differ runs inside a try/catch: if yours throws, its row in the popup shows the error (on a link, it just says <algorithm> failed), and the other differs still run
+Each differ also labels the page **unchanged / minor / major** from its similarity. The thresholds are placeholders until set by experiments (`lib/classify/`).
 
-## lib/diff/differ.ts: Differ class; every algorithm is a class that extends it
+To add a differ, see [lib/diff/README.md](lib/diff/README.md).
 
-- Differ<R, D>: R = what your algorithm compares (its "representation"); D = what your diff looks like
-- You write these methods:
-  - name: shown in the popup (e.g. 'myers-word'); must be unique
-  - parse(html): HTML string → your representation R. Called once for each page
-  - computeDiff(oldRep, newRep): returns a DiffResult: { algorithm: this.name, diff, stats: { sizeBytes } }
-    - sizeBytes = size of the diff as JSON (new TextEncoder().encode(JSON.stringify(diff)).length), so diff sizes can be compared across algorithms
-  - computeSimilarity(oldRep, newRep, diff?): returns 0-1
-    - diff is passed in when a diff was just computed (L0 page), so you can reuse it if your similarity comes from the diff (Myers does)
-    - Must also work when diff is undefined: similarity() calls it without one, which is what happens for every L1 link
-    - Handle empty pages: if both are empty, return 1 (don't divide by 0)
-  - preview(diff) (optional): a short readable version of your diff for the popup: a list of { op: 'equal' | 'insert' | 'delete', text }.
-    - Can use MAX_RUNS and shortenRun() helper from preview.ts to help keep it short
-    - Skip it and the popup just shows no preview; no biggie
-- You don't write or change these (the base class does them):
-  - compare(oldHtml, newHtml): runs parse (both pages) → computeDiff → computeSimilarity
-  - similarity(oldHtml, newHtml): runs parse → computeSimilarity only (no diff)
-  - ^^ NOTE: both compute the time taken for each step for our own performance analysis purposes
-  - ^^ Both also label the page (unchanged / minor / major) from its similarity, using ThresholdClassifier (lib/classify/threshold.ts). You don't need to write anything for this; every differ gets it by default
-    - The default thresholds (≥ 0.99 = unchanged, ≥ 0.8 = minor, below that = major) are placeholders, to be set by experiments
-    - The same score can mean different things for different algorithms, so you can set your own: add a constructor to your class that calls super(new ThresholdClassifier({ unchanged: 0.95, minor: 0.6 }))
-    - See lib/diff/myers.ts as an example
-- The popup shows a separate time for each method (parse / diff / similarity columns), and each L1 link shows a total + computing time, so write each piece of code in the method it belongs to, as explained above. Again, as a summary:
-  - parse(): HTML → tokens
-  - computeDiff(): Working out what changed in computeDiff,
-  - computeSimilarity(): calculating the similarity score
-  - e.g. if you ran your diff inside parse, the popup would show a slow parse and a fast diff, which would make the timing comparison between algorithms misleading
+## Development
 
-## lib/diff/diff-interfaces.ts: Representations; what parse() can return
+```sh
+npm install
+npm run dev            # build + open Chrome with the extension loaded (reloads on save)
+npm run dev:firefox    # same, in Firefox
+npm run compile        # type check
+npm run build          # production build in .output/
+```
 
-- TextRep: { kind: 'text', tokens: string[] }, a flat list of words, blocks, etc. Use this for text-based algorithms (shingling, FastCDC)
-  - Build the tokens from htmlToBlocks()
-- TreeRep: the page as a tree of elements, for X-Diff / BULD. Nothing builds this yet: a page → tree parser has to be written first
-- In your algorithm PR, only change your own file + your one line in STRATEGIES
-  - NOTE: If you think something belongs in the shared code (differ.ts, diff-interfaces.ts, preview.ts, metrics.ts, lib/parse/), like a helper several algorithms could use or the page → tree parser, feel free to add it as a small separate PR or commit on main
+After the extension rebuilds, reload the page you're testing on so it gets the new content script.
 
-## EXAMPLE: lib/diff/myers.ts; Myers
+**Avoid running analyses in several browsers at once** (e.g. a Playwright benchmark while also testing by hand). Wayback rate-limits by IP address, and each browser's copy of the extension paces only its own requests, so together they can go over the limit and pause everyone on that IP.
 
-- Two versions, each its own strategy in STRATEGIES (same differ for L0 and L1): myers-word (tokens = words) and myers-block (tokens = whole blocks)
-- parse(html): turns the HTML string into a list of tokens
-  - htmlToBlocks(html): runs the shared parser and returns the page's text blocks (paragraphs, headings, list items), with boilerplate removed
-  - myers-word splits the blocks into words; myers-block keeps each block as one token
-- computeDiff: diffArrays(oldTokens, newTokens) from the diff npm package (Myers' algorithm) → the old text turned into the new one as runs of equal / inserted / deleted tokens, plus a count of each
-- computeSimilarity: 2 * equal / (old tokens + new tokens). Uses the diff's counts if given (L0 page), otherwise runs the diff itself (L1 links)
-  - e.g. old = "a b c d", new = "a b x d" → 3 equal tokens, 8 total → 2 * 3/8 = 75%
-- preview: the runs, shortened
+## Benchmarks and dataset
 
-# GUIDE: Adding a diff algorithm (full template in lib/diff/README.md)
+- `benchmark/`: Playwright runs of the extension on a list of URLs, recording timings and similarities per algorithm. Results are in `benchmark/output/` and analyzed in `benchmark/analyze.ipynb`. See [benchmark/README.md](benchmark/README.md).
+- `dataset/manifest.jsonl`: 50 labeled snapshot pairs (old / new, with an unchanged / minor / major label) for evaluating differs and thresholds.
 
-1. Branch off the latest main: git checkout main && git pull && npm install && git checkout -b <your-name>/<algorithm>
-2. Create lib/diff/<name>.ts: copy the template from lib/diff/README.md (or start from myers.ts) and fill in name, parse, computeDiff, computeSimilarity and optionally preview
-3. Add one line at the end of STRATEGIES in lib/metrics.ts: { L0: new MyDiffer(), L1: new MyDiffer() }, (plus the import at the top of that file)
-   1. To try your algorithm only on L1 links, pair it with an existing L0 differ instead, e.g. { L0: new MyersDiffer('word'), L1: new MyDiffer() },
-4. Run npm run compile. It checks for type errors and shouldn't report any
-5. Run npm run dev. This builds the extension and opens a browser with it loaded (it also reloads when you save)
-6. Open any page (that’s likely on Wayback), click the extension icon, click Analyze this page, and check:
-   1. "Differ metrics" table: a row for your algorithm with times, diff size, similarity and label (or an error message if it threw), if it's an L0 differ
-   2. Your diff preview below the table (if you wrote preview)
-   3. L1 link list: each diffed link shows your algorithm's similarity next to Myers', if it's an L1 differ. This also checks that your computeSimilarity works without a diff.
-7. NOTE: Only change your own file + your one line in STRATEGIES. No need to edit differ.ts, diff-interfaces.ts, preview.ts, metrics.ts (except that line) or lib/parse/, which are shared by every algorithm (unless adding shared resources / making shared fixes, etc.)
+## Repo layout
+
+```
+entrypoints/
+  background.ts      the analysis pipeline
+  content/           reads the page; draws the overlay (highlights, L0 changes, block picker)
+  popup/             settings + results
+lib/
+  parse/             HTML → main text + links
+  diff/              the differs
+  classify/          similarity → unchanged / minor / major
+  metrics.ts         which differs run, and their results
+  linkDiff.ts        checks one L1 link
+  wayback.ts         snapshot lookup + download
+benchmark/, dataset/ evaluation
+docs/                older docs (e.g. the original baseline walkthrough)
+```

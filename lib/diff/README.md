@@ -2,7 +2,7 @@
 
 **L0** = the page being analyzed; **L1** = the links on it.
 
-Each diff algorithm ("differ") compares a page's Wayback snapshot to its live version. The L0 page uses its latest snapshot or the snapshot closest to a user-selected date; each L1 link uses the snapshot closest to that L0 snapshot's timestamp. Every differ is one class in its own file, extending `Differ` (`differ.ts`). Differs are grouped into **strategies** (`DiffStrategy` in `lib/metrics.ts`): one differ for L0 and one for each L1 link (usually the same one). The extension runs every strategy on the same pages and shows their results side by side in the popup, so we can compare algorithms.
+Each diff algorithm ("differ") compares a page's Wayback snapshot to its live version. The L0 page uses its latest snapshot or the snapshot closest to a user-selected date; each L1 link uses the snapshot closest to that L0 snapshot's timestamp. Every differ is one class in its own file, extending `Differ` (`differ.ts`). Differs are grouped into **strategies** (`DiffStrategy` in `lib/metrics.ts`): one differ for L0 and one for each L1 link (usually the same one). The popup picks one L0 differ and one L1 differ to run (default: `myers-block` for both); to compare several in one run, the benchmark's `--algorithms` runs every strategy listed.
 
 `myers.ts` is the baseline, usable as a reference when adding a new one.
 
@@ -22,7 +22,8 @@ live HTML ─────┘                         └─ computeSimilarity �
 | `parse(html)`                        | required  | HTML string → the representation your algorithm compares (see below)                                                                                                                                                                                                      |
 | `computeDiff(old, new)`              | required  | the diff itself, as a `DiffResult`                                                                                                                                                                                                                                       |
 | `computeSimilarity(old, new, diff?)` | required  | how similar the two versions are: 1 = identical, 0 = nothing in common. It also receives the diff `compare()` just computed: use it if your similarity comes from the diff (Myers does), or ignore it if your algorithm computes similarity another way (e.g. shingling). `diff` may be undefined (see `similarity()` below), so this must also work without it |
-| `preview(diff)`                      | optional  | a short, readable version of your diff for the popup (see `preview.ts`). Without it, the popup just shows no preview                                                                                                                                                     |
+| `about`                              | optional  | one sentence each for `summary` / `bestFor` / `watchOut`, shown in the popup's "About the algorithms" section. Without it, your algorithm isn't listed there |
+| `runs(diff)`                         | for L0    | your whole diff as a list of `{ op: 'equal' \| 'insert' \| 'delete', text }`, in the new page's order. The overlay uses it to highlight the changes on the page; without it, no L0 changes are shown. Skip it if your algorithm is only used for L1. (No need to write `preview()`: it's deprecated and not shown anywhere) |
 
 `compare()` and `similarity()` also return a classification (unchanged / minor / major) from the similarity. Every differ gets the general `ThresholdClassifier` (`lib/classify/threshold.ts`) by default, so there's nothing to write for it. The same score can mean different things for different algorithms, so once there's data, an algorithm can pass its own thresholds to the `Differ` constructor
 
@@ -51,7 +52,7 @@ Use the shared parser so that differences between algorithms come from the algor
    import { htmlToBlocks } from '../parse/html';
    import type { DiffResult, TextRep } from './diff-interfaces';
    import { Differ } from './differ';
-   import { MAX_RUNS, shortenRun, type PreviewRun } from './preview';
+   import type { PreviewRun } from './preview';
 
    // what your algorithm's diff looks like (any shape you want)
    export interface MyDiff {
@@ -79,10 +80,11 @@ Use the shared parser so that differences between algorithms come from the algor
        return /* 0-1 */;
      }
 
-     // optional
-     override preview(diff: DiffResult<MyDiff>): PreviewRun[] {
+     // needed for L0: the overlay highlights these on the page (skip it if your algorithm is only used for L1).
+     // the whole diff in the new page's order, including unchanged text (used to find the changes' places on the page)
+     override runs(diff: DiffResult<MyDiff>): PreviewRun[] {
        const d = diff.diff; // already typed as MyDiff
-       return [/* { op: 'insert' | 'delete' | 'equal', text } */].slice(0, MAX_RUNS).map(shortenRun);
+       return [/* { op: 'insert' | 'delete' | 'equal', text } */];
      }
    }
    ```
@@ -100,7 +102,7 @@ Use the shared parser so that differences between algorithms come from the algor
 
 ## Checking the results
 
-**In the extension:** run `npm run dev`, open a page, click "Analyze this page". The "Differ metrics" table shows a row per L0 differ (parse / diff / similarity time, diff size, similarity), and below it a collapsible preview of each one's diff. Each diffed L1 link shows every L1 differ's similarity. If your differ throws, its row (or its entry on a link) should show the error instead.
+**In the extension:** run `npm run dev`, open a page, click "Analyze this page". The "Differ metrics" table shows a row per L0 differ (parse / diff / similarity time, diff size, similarity). On the page itself, the overlay highlights your L0 diff: added text in green, removed text struck through (this needs `runs()`). Each diffed L1 link shows every L1 differ's similarity. If your differ throws, its row (or its entry on a link) should show the error instead.
 
 ## Avoiding conflicts
 
@@ -116,7 +118,7 @@ So we can build concurrently:
 | algorithm                          | representation       | status                                                                                                     |
 | ---------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------- |
 | Myers (word / block)               | `TextRep`          | complete in `myers.ts`                                                                                   |
-| Shingling + Jaccard similarity     | `TextRep`          | ready to start                                                                                             |
+| Shingling + Jaccard similarity     | `TextRep`          | in `shingling.ts`; thresholds are placeholders                                                             |
 | Content-defined chunking (FastCDC) | `TextRep`          | ready to start                                                                                             |
 | X-Diff (tree edit distance)        | `TreeRep`          | needs the page → tree parser first                                                                        |
 | BULD                               | `TreeRep`          | needs the page → tree parser first                                                                        |

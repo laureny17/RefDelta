@@ -68,10 +68,10 @@ export function extract(doc: Document, pageUrl: string, options: ExtractOptions 
 }
 
 // elements whose text isn't visible page content
-const NON_CONTENT = 'script, style, noscript, template, [hidden]';
+export const NON_CONTENT = 'script, style, noscript, template, [hidden]';
 
 // site chrome (menus, banners, sidebars, footers), not the page's own content
-const BOILERPLATE =
+export const BOILERPLATE =
   'nav, header, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"], [role="complementary"]';
 
 // toolbar + banners the Wayback Machine injects into snapshots (not present if we fetch the raw
@@ -103,7 +103,7 @@ function splitContent(page: Element, doc: Document): { main: Element; boilerplat
 }
 
 // elements that start a new line of text when rendered
-const BLOCK_TAGS = new Set([
+export const BLOCK_TAGS = new Set([
   'address', 'article', 'aside', 'blockquote', 'br', 'dd', 'details', 'div', 'dl', 'dt', 'figcaption',
   'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav',
   'ol', 'p', 'pre', 'section', 'summary', 'table', 'td', 'th', 'tr', 'ul',
