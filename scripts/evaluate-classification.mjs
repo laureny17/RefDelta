@@ -18,6 +18,10 @@ Options:
   --word-minor <0..1>       myers-word minor threshold
   --block-unchanged <0..1>  myers-block unchanged threshold
   --block-minor <0..1>      myers-block minor threshold
+  --fastcdc-unchanged <0..1>  fastcdc-refined unchanged threshold
+  --fastcdc-minor <0..1>      fastcdc-refined minor threshold
+  --shingling-unchanged <0..1> shingling-4 unchanged threshold
+  --shingling-minor <0..1>    shingling-4 minor threshold
   --help                    Show this help
 
 The manifest must be a JSON array with unchanged, minor, or major labels. HTML
@@ -26,19 +30,28 @@ when missing. --offline disables Wayback requests.`);
 }
 
 function parseArgs(args) {
+  const thresholdOptions = {
+    'myers-word': {},
+    'myers-block': {},
+    'fastcdc-refined': {},
+    'shingling-4': {},
+  };
   const options = {
     manifest: defaultManifest,
-    word: {},
-    block: {},
+    thresholds: thresholdOptions,
     offline: false,
     sweep: false,
     help: false,
   };
   const thresholdFlags = new Map([
-    ['--word-unchanged', ['word', 'unchanged']],
-    ['--word-minor', ['word', 'minor']],
-    ['--block-unchanged', ['block', 'unchanged']],
-    ['--block-minor', ['block', 'minor']],
+    ['--word-unchanged', ['myers-word', 'unchanged']],
+    ['--word-minor', ['myers-word', 'minor']],
+    ['--block-unchanged', ['myers-block', 'unchanged']],
+    ['--block-minor', ['myers-block', 'minor']],
+    ['--fastcdc-unchanged', ['fastcdc-refined', 'unchanged']],
+    ['--fastcdc-minor', ['fastcdc-refined', 'minor']],
+    ['--shingling-unchanged', ['shingling-4', 'unchanged']],
+    ['--shingling-minor', ['shingling-4', 'minor']],
   ]);
 
   for (let i = 0; i < args.length; i++) {
@@ -53,12 +66,13 @@ function parseArgs(args) {
       if (!args[i + 1]) throw new Error('--manifest requires a path');
       options.manifest = resolve(process.cwd(), args[++i]);
     } else if (thresholdFlags.has(arg)) {
+      if (args[i + 1] === undefined) throw new Error(`${arg} requires a number between 0 and 1`);
       const value = Number(args[++i]);
       if (!Number.isFinite(value) || value < 0 || value > 1) {
         throw new Error(`${arg} must be a number between 0 and 1`);
       }
-      const [granularity, threshold] = thresholdFlags.get(arg);
-      options[granularity][threshold] = value;
+      const [algorithm, threshold] = thresholdFlags.get(arg);
+      options.thresholds[algorithm][threshold] = value;
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -326,19 +340,24 @@ async function main() {
 
   try {
     const { MyersDiffer, MYERS_DEFAULT_THRESHOLDS } = await vite.ssrLoadModule('/lib/diff/myers.ts');
+    const { FastCDCDiffer } = await vite.ssrLoadModule('/lib/diff/fastcdc.ts');
+    const { ShinglingDiffer } = await vite.ssrLoadModule('/lib/diff/shingling.ts');
     const { findSnapshot } = await vite.ssrLoadModule('/lib/wayback.ts');
     const { waybackFetch } = await vite.ssrLoadModule('/lib/waybackRateLimit.ts');
-    const { ThresholdClassifier } = await vite.ssrLoadModule('/lib/classify/threshold.ts');
+    const { ThresholdClassifier, DEFAULT_THRESHOLDS } = await vite.ssrLoadModule('/lib/classify/threshold.ts');
     const thresholds = {
-      word: { ...MYERS_DEFAULT_THRESHOLDS, ...options.word },
-      block: { ...MYERS_DEFAULT_THRESHOLDS, ...options.block },
+      'myers-word': { ...MYERS_DEFAULT_THRESHOLDS, ...options.thresholds['myers-word'] },
+      'myers-block': { ...MYERS_DEFAULT_THRESHOLDS, ...options.thresholds['myers-block'] },
+      'fastcdc-refined': { ...DEFAULT_THRESHOLDS, ...options.thresholds['fastcdc-refined'] },
+      'shingling-4': { ...DEFAULT_THRESHOLDS, ...options.thresholds['shingling-4'] },
     };
-    validateThresholds(thresholds.word, 'myers-word');
-    validateThresholds(thresholds.block, 'myers-block');
+    for (const [name, values] of Object.entries(thresholds)) validateThresholds(values, name);
 
     const differs = {
-      'myers-word': new MyersDiffer('word', thresholds.word),
-      'myers-block': new MyersDiffer('block', thresholds.block),
+      'myers-word': new MyersDiffer('word', thresholds['myers-word']),
+      'myers-block': new MyersDiffer('block', thresholds['myers-block']),
+      'fastcdc-refined': new FastCDCDiffer({ refineText: true }),
+      'shingling-4': new ShinglingDiffer(4),
     };
     const summaries = Object.fromEntries(
       Object.keys(differs).map((name) => [
@@ -374,7 +393,7 @@ async function main() {
           throw new Error(`Differ "${name}" failed on "${record.id}": ${error.message}`);
         }
         addPrediction(summaries[name], record, actual, {
-          label: result.classification.label,
+          label: new ThresholdClassifier(thresholds[name]).classify(result.similarity).label,
           similarity: result.similarity,
         });
       }
@@ -384,18 +403,15 @@ async function main() {
     console.log(
       `Snapshot inputs: ${stats.downloads} downloaded, ${stats.diskCacheHits} cache hits, ${stats.reusedSnapshots} reused from another manifest entry`,
     );
-    printSummary('myers-word', summaries['myers-word'], thresholds.word);
-    printSummary('myers-block', summaries['myers-block'], thresholds.block);
+    for (const name of Object.keys(differs)) printSummary(name, summaries[name], thresholds[name]);
     if (options.sweep) {
       console.log('\nThreshold sweep');
-      printBestThresholds(
-        'myers-word',
-        findBestThresholds(summaries['myers-word'].observations, ThresholdClassifier, thresholds.word),
-      );
-      printBestThresholds(
-        'myers-block',
-        findBestThresholds(summaries['myers-block'].observations, ThresholdClassifier, thresholds.block),
-      );
+      for (const name of Object.keys(differs)) {
+        printBestThresholds(
+          name,
+          findBestThresholds(summaries[name].observations, ThresholdClassifier, thresholds[name]),
+        );
+      }
     }
   } finally {
     await vite.close();
