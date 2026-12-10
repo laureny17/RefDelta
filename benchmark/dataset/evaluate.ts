@@ -10,7 +10,7 @@ import {
 
 const changeLabels = ['unchanged', 'minor', 'major'] as const;
 const rotLabels = ['present', '404'] as const;
-const datasetDiffers = [new BuldDiffer(), new BuldDiffer({ refineText: true })];
+const datasetDiffers = [new BuldDiffer()];
 const algorithms = [...L1_ALGORITHMS, ...datasetDiffers.map((differ) => differ.name)];
 const config = {
   l0Algorithm: DEFAULT_L0_ALGORITHM,
@@ -121,12 +121,13 @@ function summarize(
 async function main() {
   const { values } = parseArgs({ options: {
     'cache-dir': { type: 'string', default: defaultCacheDir },
+    manifest: { type: 'string' },
     output: { type: 'string', default: defaultOutputPath },
     mode: { type: 'string', default: 'similarity' },
   } });
   const { mode, output } = values;
   if (mode !== 'similarity' && mode !== 'diff') throw new Error('Expected --mode similarity or diff');
-  const manifest = await loadManifest();
+  const manifest = await loadManifest(values.manifest);
   const loaded = new Map<string, LoadedCapture>();
   async function loadCapture(capture: Capture) {
     const key = captureKey(capture);

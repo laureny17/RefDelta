@@ -37,7 +37,7 @@ async function fetchFixture(capture: Capture): Promise<Fixture> {
   const lookup = new URL('/cdx/search/cdx', wayback);
   lookup.search = new URLSearchParams({
     url, from: timestamp, to: timestamp, matchType: 'exact',
-    output: 'json', fl: 'timestamp,original,statuscode',
+    output: 'json', fl: 'timestamp,original,statuscode,mimetype',
   }).toString();
 
   await delay(Math.max(0, nextLookupAt - Date.now()));
@@ -50,21 +50,33 @@ async function fetchFixture(capture: Capture): Promise<Fixture> {
   const rows: unknown = await indexResponse.json();
   if (!Array.isArray(rows)) throw new Error('Unexpected Wayback CDX response');
 
-  const matches = new Map<string, { originalUrl: string; status: number }>();
+  const matches = new Map<string, { originalUrl: string; status?: number }>();
   for (const row of rows) {
     if (!Array.isArray(row) || row[0] !== timestamp || !isHttpUrl(row[1])) continue;
     const status = Number(row[2]);
-    if (!Number.isInteger(status) || status < 200 || status >= 600) continue;
-    matches.set(JSON.stringify([row[1], status]), { originalUrl: row[1], status });
+    if (Number.isInteger(status) && status >= 200 && status < 600) {
+      matches.set(JSON.stringify([row[1], status]), { originalUrl: row[1], status });
+    } else if (row[3] === 'warc/revisit') {
+      matches.set(JSON.stringify([row[1], null]), { originalUrl: row[1] });
+    }
   }
-  const exactUrlMatches = [...matches.values()].filter(({ originalUrl }) => new URL(originalUrl).href === new URL(url).href);
-  const candidates = exactUrlMatches.length ? exactUrlMatches : [...matches.values()];
+  const requested = new URL(url);
+  const indexed = [...matches.values()];
+  const exactUrlMatches = indexed.filter(({ originalUrl }) => new URL(originalUrl).href === requested.href);
+  const canonicalUrlMatches = indexed.filter(({ originalUrl }) => {
+    const original = new URL(originalUrl);
+    return original.origin === requested.origin && original.search === requested.search
+      && original.pathname.replace(/\/$/, '') === requested.pathname.replace(/\/$/, '');
+  });
+  const candidates = exactUrlMatches.length ? exactUrlMatches
+    : canonicalUrlMatches.length ? canonicalUrlMatches : indexed;
   const [match] = candidates;
-  if (!match) throw new Error('No exact capture with a recorded HTTP status');
+  if (!match) throw new Error('No exact capture with a recorded HTTP status or revisit record');
   if (candidates.length > 1) throw new Error('Conflicting CDX records for this timestamp');
 
-  const fixture: Fixture = { ...capture, ...match };
-  if (match.status >= 300) return fixture;
+  if (match.status !== undefined && match.status >= 300) {
+    return { ...capture, originalUrl: match.originalUrl, status: match.status };
+  }
 
   const replayUrl = new URL(`/web/${timestamp}id_/${match.originalUrl}`, wayback);
   const replay = await request(replayUrl);
@@ -74,6 +86,10 @@ async function fetchFixture(capture: Capture): Promise<Fixture> {
     throw new Error(`Wayback replay returned HTTP ${replay.status}${location ? ` with redirect to ${location}` : ''}`);
   }
   const mementoDate = replay.headers.get('Memento-Datetime');
+  if (match.status === undefined && !mementoDate) {
+    await replay.body?.cancel();
+    throw new Error('Wayback revisit replay did not confirm the capture timestamp');
+  }
   if (mementoDate) {
     const date = new Date(mementoDate);
     if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 19).replace(/\D/g, '') !== timestamp) {
@@ -81,6 +97,7 @@ async function fetchFixture(capture: Capture): Promise<Fixture> {
       throw new Error(`Wayback replay timestamp mismatch (${mementoDate})`);
     }
   }
+  const fixture: Fixture = { ...capture, originalUrl: match.originalUrl, status: match.status ?? replay.status };
   const contentType = replay.headers.get('X-Archive-Orig-Content-Type') ?? replay.headers.get('Content-Type') ?? '';
   if (!/^(text\/html|application\/xhtml\+xml)\b/i.test(contentType)) {
     await replay.body?.cancel();
@@ -94,10 +111,11 @@ async function fetchFixture(capture: Capture): Promise<Fixture> {
 async function main() {
   const { values } = parseArgs({ options: {
     'cache-dir': { type: 'string', default: defaultCacheDir },
+    manifest: { type: 'string' },
     id: { type: 'string', multiple: true },
   } });
   const cacheDir = values['cache-dir'];
-  const manifest = await loadManifest();
+  const manifest = await loadManifest(values.manifest);
   const ids = values.id;
   const cases = ids ? manifest.filter(({ id }) => ids.includes(id)) : manifest;
   for (const id of ids ?? []) {

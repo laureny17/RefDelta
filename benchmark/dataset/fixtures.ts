@@ -50,8 +50,8 @@ function isTimestamp(value: unknown): value is string {
   return !Number.isNaN(date.getTime()) && date.toISOString() === iso;
 }
 
-export async function loadManifest(): Promise<DatasetCase[]> {
-  const entries: unknown = JSON5.parse(await readFile(manifestPath, 'utf8'));
+export async function loadManifest(path = manifestPath): Promise<DatasetCase[]> {
+  const entries: unknown = JSON5.parse(await readFile(path, 'utf8'));
   if (!Array.isArray(entries) || entries.length === 0) throw new Error('Expected a nonempty manifest array');
 
   const ids = new Set<string>();
@@ -66,7 +66,7 @@ export async function loadManifest(): Promise<DatasetCase[]> {
       || !isTimestamp(newer.timestamp) || old.timestamp > newer.timestamp) {
       throw new Error(`${id}: expected valid old and new timestamps in chronological order`);
     }
-    const expected = datasetLabels.find((candidate) => candidate === label);
+    const expected = label === 'unchanged' ? 'no_change' : datasetLabels.find((candidate) => candidate === label);
     if (!expected) throw new Error(`${id}: unknown change label ${label}`);
     ids.add(id);
     return { id, url, old: { url, timestamp: old.timestamp }, new: { url, timestamp: newer.timestamp }, expected };
