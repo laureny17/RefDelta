@@ -76,7 +76,7 @@ After the extension rebuilds, reload the page you're testing on so it gets the n
 ## Benchmarks and dataset
 
 - `benchmark/`: Playwright runs of the extension on a list of URLs, recording timings and similarities per algorithm. Results are in `benchmark/output/` and analyzed in `benchmark/analyze.ipynb`. See [benchmark/README.md](benchmark/README.md).
-- `dataset/manifest.jsonl`: 50 labeled snapshot pairs (old / new, with an unchanged / minor / major label) for evaluating differs and thresholds.
+- `dataset/manifest.json5`: 50 labeled snapshot pairs for evaluating differs, thresholds, and archived link rot. See the [dataset benchmark](benchmark/dataset/README.md).
 
 ## Repo layout
 

@@ -108,8 +108,13 @@ export function measureL0Diffs(
 }
 
 // for each L1 link: each strategy's L1 differ, similarity only (see lib/linkDiff.ts)
-export function measureL1Similarities(snapshotHtml: string, liveHtml: string, config: AnalysisConfig): SimilarityMetrics[] {
-  return getL1Differs(config).map((differ) => {
+export function measureL1Similarities(
+  snapshotHtml: string,
+  liveHtml: string,
+  config: AnalysisConfig,
+  additionalDiffers: readonly Differ<Representation>[] = [],
+): SimilarityMetrics[] {
+  return [...getL1Differs(config), ...additionalDiffers].map((differ) => {
     try {
       const { similarity, classification, timings } = differ.similarity(snapshotHtml, liveHtml);
       return { algorithm: differ.name, timings, similarity, label: classification.label };
@@ -120,8 +125,13 @@ export function measureL1Similarities(snapshotHtml: string, liveHtml: string, co
 }
 
 // for each L1 link: each strategy's L1 differ, FULL DIFF (same as L0 but for benchmarking)
-export function measureL1Diffs(snapshotHtml: string, liveHtml: string, config: AnalysisConfig): DifferMetrics[] {
-  return getL1Differs(config).map((differ) => {
+export function measureL1Diffs(
+  snapshotHtml: string,
+  liveHtml: string,
+  config: AnalysisConfig,
+  additionalDiffers: readonly Differ<Representation>[] = [],
+): DifferMetrics[] {
+  return [...getL1Differs(config), ...additionalDiffers].map((differ) => {
     try {
       const { diff, similarity, classification, timings } = differ.compare(snapshotHtml, liveHtml);
       return {

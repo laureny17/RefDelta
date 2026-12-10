@@ -15,13 +15,15 @@
     "evaluate:classification": "node --max-http-header-size=65536 scripts/evaluate-classification.mjs",
     "postinstall": "wxt prepare",
     "benchmark:simple": "tsx benchmark/simple.ts",
-    "benchmark:dataset": "tsx benchmark/dataset.ts",
+    "benchmark:dataset": "node --import tsx benchmark/dataset/evaluate.ts",
     "benchmark:playwright": "tsx benchmark/playwright.ts",
+    "benchmark:fetch": "node --max-http-header-size=131072 --import tsx benchmark/dataset/fetch.ts",
     "benchmark:storage": "tsx benchmark/storage-analysis.ts",
     "benchmark:analyze": "tsx benchmark/analyze.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.0",
+    "json5": "^2.2.3",
     "playwright": "^1.65.0",
     "typescript": "^5.9.3",
     "vite": "^8.1.5",
