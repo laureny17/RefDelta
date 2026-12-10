@@ -22,6 +22,8 @@ Options:
   --fastcdc-minor <0..1>      fastcdc-refined minor threshold
   --shingling-unchanged <0..1> shingling-4 unchanged threshold
   --shingling-minor <0..1>    shingling-4 minor threshold
+  --buld-unchanged <0..1>     BULD unchanged threshold
+  --buld-minor <0..1>         BULD minor threshold
   --help                    Show this help
 
 The manifest must be a JSON array with unchanged, minor, or major labels. HTML
@@ -35,6 +37,7 @@ function parseArgs(args) {
     'myers-block': {},
     'fastcdc-refined': {},
     'shingling-4': {},
+    buld: {},
   };
   const options = {
     manifest: defaultManifest,
@@ -52,6 +55,8 @@ function parseArgs(args) {
     ['--fastcdc-minor', ['fastcdc-refined', 'minor']],
     ['--shingling-unchanged', ['shingling-4', 'unchanged']],
     ['--shingling-minor', ['shingling-4', 'minor']],
+    ['--buld-unchanged', ['buld', 'unchanged']],
+    ['--buld-minor', ['buld', 'minor']],
   ]);
 
   for (let i = 0; i < args.length; i++) {
@@ -342,6 +347,7 @@ async function main() {
     const { MyersDiffer, MYERS_DEFAULT_THRESHOLDS } = await vite.ssrLoadModule('/lib/diff/myers.ts');
     const { FastCDCDiffer } = await vite.ssrLoadModule('/lib/diff/fastcdc.ts');
     const { ShinglingDiffer } = await vite.ssrLoadModule('/lib/diff/shingling.ts');
+    const { BuldDiffer } = await vite.ssrLoadModule('/lib/diff/buld.ts');
     const { findSnapshot } = await vite.ssrLoadModule('/lib/wayback.ts');
     const { waybackFetch } = await vite.ssrLoadModule('/lib/waybackRateLimit.ts');
     const { ThresholdClassifier, DEFAULT_THRESHOLDS } = await vite.ssrLoadModule('/lib/classify/threshold.ts');
@@ -350,6 +356,7 @@ async function main() {
       'myers-block': { ...MYERS_DEFAULT_THRESHOLDS, ...options.thresholds['myers-block'] },
       'fastcdc-refined': { ...DEFAULT_THRESHOLDS, ...options.thresholds['fastcdc-refined'] },
       'shingling-4': { ...DEFAULT_THRESHOLDS, ...options.thresholds['shingling-4'] },
+      buld: { ...DEFAULT_THRESHOLDS, ...options.thresholds.buld },
     };
     for (const [name, values] of Object.entries(thresholds)) validateThresholds(values, name);
 
@@ -358,6 +365,7 @@ async function main() {
       'myers-block': new MyersDiffer('block', thresholds['myers-block']),
       'fastcdc-refined': new FastCDCDiffer({ refineText: true }),
       'shingling-4': new ShinglingDiffer(4),
+      buld: new BuldDiffer(),
     };
     const summaries = Object.fromEntries(
       Object.keys(differs).map((name) => [
