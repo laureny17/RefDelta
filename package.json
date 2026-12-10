@@ -12,6 +12,7 @@
     "zip": "wxt zip",
     "zip:firefox": "wxt zip -b firefox",
     "compile": "tsc --noEmit",
+    "evaluate:classification": "node --max-http-header-size=65536 scripts/evaluate-classification.mjs",
     "postinstall": "wxt prepare",
     "benchmark:simple": "tsx benchmark/simple.ts",
     "benchmark:dataset": "node --import tsx benchmark/dataset/evaluate.ts",

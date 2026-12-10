@@ -10,7 +10,7 @@ export interface Thresholds {
 }
 
 // TODO: PLACEHOLDER values, not based on any data yet; to be set by experiments
-const DEFAULT_THRESHOLDS: Thresholds = { unchanged: 0.99, minor: 0.8 };
+export const DEFAULT_THRESHOLDS: Thresholds = { unchanged: 0.99, minor: 0.8 };
 
 export class ThresholdClassifier implements Classifier {
   readonly name = 'threshold';
