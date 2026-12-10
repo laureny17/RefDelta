@@ -14,6 +14,9 @@ stats-*.json
 .wxt
 web-ext.config.ts
 
+# Wayback HTML cached by the classification evaluator
+dataset/html/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

@@ -35,6 +35,19 @@
     "timestamp": "20261108191348",
     "file": "html/google/new.html"
   },
+  "change_type": "major"
+}
+{
+  "id": "google-02",
+  "url": "http://www.google.com/",
+  "old": {
+    "timestamp": "19990422191353",
+    "file": "html/google-02/old.html"
+  },
+  "new": {
+    "timestamp": "19991012140308",
+    "file": "html/google-02/new.html"
+  },
   "change_type": "minor"
 }
 {
@@ -48,7 +61,7 @@
     "timestamp": "20261107133403",
     "file": "html/youtube/new.html"
   },
-  "change_type": "no_change"
+  "change_type": "unchanged"
 }
 {
   "id": "facebook-001",
@@ -61,7 +74,7 @@
     "timestamp": "20221110000911",
     "file": "html/facebook-001/new.html"
   },
-  "change_type": "no_change"
+  "change_type": "unchanged"
 }
 {
   "id": "instagram-001",
@@ -103,6 +116,45 @@
   "change_type": "minor"
 }
 {
+  "id": "wikipedia-003",
+  "url": "https://en.wikipedia.org/wiki/Lamprey",
+  "old": {
+    "timestamp": "20060526030742",
+    "file": "html/wikipedia-003/old.html"
+  },
+  "new": {
+    "timestamp": "20070219104857",
+    "file": "html/wikipedia-003/new.html"
+  },
+  "change_type": "minor"
+}
+{
+  "id": "wikipedia-004",
+  "url": "https://en.wikipedia.org/wiki/Lamprey",
+  "old": {
+    "timestamp": "20060325000428",
+    "file": "html/wikipedia-004/old.html"
+  },
+  "new": {
+    "timestamp": "20060526030742",
+    "file": "html/wikipedia-004/new.html"
+  },
+  "change_type": "minor"
+}
+{
+  "id": "wikipedia-005",
+  "url": "https://en.wikipedia.org/wiki/Lamprey",
+  "old": {
+    "timestamp": "20060325000428",
+    "file": "html/wikipedia-005/old.html"
+  },
+  "new": {
+    "timestamp": "20250831214406",
+    "file": "html/wikipedia-005/new.html"
+  },
+  "change_type": "major"
+}
+{
   "id": "linkedin-001",
   "url": "https://linkedin.com",
   "old": {
@@ -126,7 +178,7 @@
     "timestamp": "20051026102139",
     "file": "html/linkedin-002/new.html"
   },
-  "change_type": "major"
+  "change_type": "unchanged"
 }
 {
   "id": "archiveofourown-001",
@@ -152,7 +204,7 @@
     "timestamp": "20230502003200",
     "file": "html/archiveofourown-002/new.html"
   },
-  "change_type": "no_change"
+  "change_type": "minor"
 }
 {
   "id": "tumblr-001",
@@ -178,7 +230,7 @@
     "timestamp": "20250902071710",
     "file": "html/netflix-001/new.html"
   },
-  "change_type": "no_change"
+  "change_type": "unchanged"
 }
 {
   "id": "netflix-002",
@@ -191,20 +243,20 @@
     "timestamp": "20250902071710",
     "file": "html/netflix-002/new.html"
   },
-  "change_type": "minor"
+  "change_type": "major"
 }
 {
-  "id": "wayback-cdx-docs-001",
-  "url": "https://archive.org/developers/wayback-cdx-server.html",
+  "id": "netflix-003",
+  "url": "https://netflix.com",
   "old": {
-    "timestamp": "20240821204354",
-    "file": "html/wayback-cdx-docs-001/old.html"
+    "timestamp": "20170525032820",
+    "file": "html/netflix-003/old.html"
   },
   "new": {
-    "timestamp": "20261003010503",
-    "file": "html/wayback-cdx-docs-001/new.html"
+    "timestamp": "20170801133156",
+    "file": "html/netflix-003/new.html"
   },
-  "change_type": "404"
+  "change_type": "minor"
 }
 {
   "id": "government-001",
@@ -243,7 +295,7 @@
     "timestamp": "20221208093241",
     "file": "html/cdc-flu-002/new.html"
   },
-  "change_type": "no_change" // but also 404 but also minor in regards to formatting
+  "change_type": "major" // but also 404 but also major in regards to formatting
 }
 {
   "id": "cdc-flu-003",
@@ -305,7 +357,7 @@
     "file": "html/facebook-privacy-001/old.html"
   },
   "new": {
-    "timestamp": "20230701005430",
+    "timestamp": "20230930225234",
     "file": "html/facebook-privacy-001/new.html"
   },
   "change_type": "minor"
@@ -347,7 +399,7 @@
     "timestamp": "20230317175936",
     "file": "html/openai-policies-003/new.html"
   },
-  "change_type": "no_change"
+  "change_type": "unchanged"
 }
 {
   "id": "adobe-policies-001",
@@ -412,20 +464,7 @@
     "timestamp": "20211218064933",
     "file": "html/epa-003/new.html"
   },
-  "change_type": "no_change"
-}
-{
-  "id": "epa-004",
-  "url": "https://www.epa.gov/climatechange-science/causes-climate-change",
-  "old": {
-    "timestamp": "20211104221922",
-    "file": "html/epa-004/old.html"
-  },
-  "new": {
-    "timestamp": "20231003153749",
-    "file": "html/epa-004/new.html"
-  },
-  "change_type": "404"
+  "change_type": "unchanged"
 }
 {
   "id": "gm-001",
@@ -437,6 +476,19 @@
   "new": {
     "timestamp": "20220331085513",
     "file": "html/gm-001/new.html"
+  },
+  "change_type": "unchanged"
+}
+{
+  "id": "gm-003",
+  "url": "https://www.gm.com/privacy-statement",
+  "old": {
+    "timestamp": "20220331085513",
+    "file": "html/gm-003/old.html"
+  },
+  "new": {
+    "timestamp": "20220601031418",
+    "file": "html/gm-003/new.html"
   },
   "change_type": "minor"
 }
@@ -477,7 +529,7 @@
     "timestamp": "20230326004900",
     "file": "html/tiktok-002/new.html"
   },
-  "change_type": "major"
+  "change_type": "minor"
 }
 {
   "id": "tiktok-003",
@@ -490,7 +542,7 @@
     "timestamp": "20230326004900",
     "file": "html/tiktok-003/new.html"
   },
-  "change_type": "no_change"
+  "change_type": "unchanged"
 }
 {
   "id": "openbooks-001",
@@ -503,7 +555,7 @@
     "timestamp": "20211021181022",
     "file": "html/openbooks-001/new.html"
   },
-  "change_type": "no_change"
+  "change_type": "unchanged"
 }
 {
   "id": "openbooks-002",
@@ -555,7 +607,7 @@
     "timestamp": "20170821032031",
     "file": "html/tumblr-outlink-002/new.html"
   },
-  "change_type": "no_change"
+  "change_type": "unchanged"
 }
 {
   "id": "tumblr-outlink-003",

@@ -6,12 +6,15 @@
 
 import { diffArrays } from 'diff';
 import { ThresholdClassifier } from '../classify/threshold';
+import type { Thresholds } from '../classify/threshold';
 import { htmlToBlocks } from '../parse/html';
 import type { DiffResult, TextRep } from './diff-interfaces';
 import { Differ } from './differ';
 import { MAX_RUNS, shortenRun, type PreviewRun } from './preview';
 
 export type Granularity = 'word' | 'block';
+
+export const MYERS_DEFAULT_THRESHOLDS: Thresholds = { unchanged: 1, minor: 0.5064083457526081 };
 
 // what Myers produces: the old text turned into the new one as a sequence of runs
 export interface MyersDiff {
@@ -23,10 +26,8 @@ export interface MyersDiff {
 export class MyersDiffer extends Differ<TextRep, MyersDiff> {
   readonly name: string;
 
-  constructor(private granularity: Granularity = 'word') {
-    // this algorithm's own thresholds (without this, `super()` gets the defaults in lib/classify/threshold.ts)
-    // TODO: PLACEHOLDER values (same as the defaults for now); to be set by experiments, maybe per granularity
-    super(new ThresholdClassifier({ unchanged: 0.99, minor: 0.8 }));
+  constructor(private granularity: Granularity = 'word', thresholds: Thresholds = MYERS_DEFAULT_THRESHOLDS) {
+    super(new ThresholdClassifier(thresholds));
     this.name = `myers-${granularity}`;
   }
 
